@@ -5,10 +5,11 @@ import { useSettings } from '../lib/hooks';
 import { can } from '../lib/roles';
 import { addSale, addSaleReceipt, deleteProduct, deleteSale, saveProduct } from '../lib/api';
 import { amountInWords } from '../lib/finance';
+import { notify } from '../lib/ops';
 import { exportReceipt } from '../lib/exporter';
-import { CURRENCY_LABEL, CURRENCY_NAME, fmtDate, money, today } from '../lib/format';
+import { CURRENCY_LABEL, CURRENCY_NAME, fmtDate, money, normalize, today } from '../lib/format';
 import { exportExcel, exportPdf, type Report } from '../lib/exporter';
-import type { Currency, Product, Sale, Student } from '../lib/types';
+import type { Currency, Customer, Product, Sale, Student } from '../lib/types';
 import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Select, Table, Tabs, Td, Textarea, cx, errorText, toast } from '../ui';
 
 export default function Products() {
@@ -132,6 +133,7 @@ function SaleRow({ s, canDelete, canSell }: { s: Sale; canDelete: boolean; canSe
           method: r?.method || s.method,
           by: s.by,
           balance: { due: s.total, paid: s.paid, remaining: s.total - s.paid },
+          code: r?.entryId || s.id,
         },
         settings
       );
@@ -243,7 +245,9 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
   const [method, setMethod] = useState(settings.paymentMethods[0] || 'نقدا');
   const [busy, setBusy] = useState(false);
   const total = (Number(unit) || 0) * (Number(qty) || 0);
-  const names = useMemo(() => students.data.map((s) => s.name), [students.data]);
+  const customers = useCollection<Customer>('customers');
+  const names = useMemo(() => [...customers.data.map((c) => c.name), ...students.data.map((s) => s.name)], [students.data, customers.data]);
+  const matchedCustomer = customers.data.find((c) => normalize(c.name) === normalize(buyer));
 
   const submit = async () => {
     if (!(qty > 0) || qty > product.stock) return toast('الكمية غير صحيحة', true);
@@ -262,8 +266,10 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
         method,
         date: today(),
         by: profile?.name || '',
+        ...(matchedCustomer ? { customerId: matchedCustomer.id, customerPhone: matchedCustomer.phone || '' } : {}),
       }, settings);
       toast('تم تسجيل البيع');
+      notify({ id: profile!.id, name: profile!.name }, 'payments', `بيع: ${product.name} (${qty})`, `${buyer.trim()} - ${total} ${currency === 'SAR' ? 'ر.س' : 'ر.ي'}`, { link: 'products' });
       onClose();
     } catch (e) {
       toast(errorText(e), true);
@@ -309,6 +315,7 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
         <Field label="المشتري">
           <Input list="buyers" value={buyer} onChange={(e) => setBuyer(e.target.value)} />
           <datalist id="buyers">{names.map((n, i) => <option key={i} value={n} />)}</datalist>
+          {matchedCustomer && <span className="mt-1 block text-xs font-bold text-emerald-700">سيُربط البيع بملف العميل: {matchedCustomer.name}</span>}
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="الدفع">

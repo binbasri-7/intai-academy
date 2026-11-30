@@ -25,6 +25,7 @@ import { statusTone, useMyCourses } from './Courses';
 import CourseForm from './CourseForm';
 import EnrollModal from './EnrollModal';
 import AccountModal from './AccountModal';
+import { RemindButton } from './Collections';
 
 type Tab = 'students' | 'attend' | 'sheet' | 'reports' | 'info';
 
@@ -236,6 +237,9 @@ function Roster({
                         )}
                       </Td>
                       <Td className="whitespace-nowrap text-left">
+                        {t.remaining > 0 && a && (
+                          <RemindButton name={e.studentName} phone={e.studentPhone} amount={t.remaining} currency={a.currency} reason={`رسوم ${course.name}`} />
+                        )}
                         <Button size="sm" variant="ghost" onClick={() => setAcc(e)}>الدفعات</Button>
                         {can.removeEnrollment(role) && (
                           <Button size="sm" variant="ghost" className="!text-red-600" onClick={() => remove(e)}>إزالة</Button>
@@ -642,6 +646,12 @@ function Info({
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <Card className="p-4">
+        {course.customerId && (
+          <div className="flex justify-between gap-4 border-b border-line py-2.5">
+            <span className="text-muted">الجهة المستفيدة</span>
+            <button className="font-bold text-brand" onClick={() => go(`customers/${course.customerId}`)}>{course.customerName || 'العميل'}</button>
+          </div>
+        )}
         {row('المدرب', course.trainerName)}
         {row('النوع', course.mode)}
         {row(course.mode === 'أونلاين' ? 'الرابط' : 'المكان', course.location)}

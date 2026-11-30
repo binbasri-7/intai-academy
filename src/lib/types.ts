@@ -11,6 +11,8 @@ export interface UserProfile {
   role: Role;
   active: boolean;
   phone?: string;
+  /** المواضيع التي أوقف المستخدم إشعاراتها */
+  mute?: NotifyTopic[];
   createdAt?: string;
   updatedAt?: string;
 }
@@ -50,6 +52,10 @@ export interface Course {
   status: CourseStatus;
   /** رقم حساب الإيراد في دليل الحسابات (اختياري؛ الافتراضي حسب نوع الدورة) */
   revenueAccount?: string;
+  /** الجهة المستفيدة (عميل: شركة/مدرسة/مؤسسة) إذا كانت الدورة مقدمة لها */
+  customerId?: string;
+  customerName?: string;
+  source?: 'archive';
   notes?: string;
   createdAt: string;
   updatedAt?: string;
@@ -133,6 +139,8 @@ export interface Sale {
   date: string;
   by: string;
   createdAt: string;
+  customerId?: string;
+  customerPhone?: string;
   /** سندات القبض الخاصة بهذه البيعة */
   receipts?: SaleReceipt[];
 }
@@ -158,6 +166,10 @@ export interface Settings {
   cutoffDate?: string;
   /** تفعيل ربط الدفعات والمبيعات بالمالية (بعد الترحيل) */
   financeEnabled?: boolean;
+  /** الخدمات التي تُقدم للعملاء وحساب إيراد كل منها */
+  services?: ServiceDef[];
+  /** نص رسالة تذكير السداد. المتغيرات: {الاسم} {المبلغ} {المقابل} */
+  reminderText?: string;
 }
 
 /* ===================== المالية ===================== */
@@ -181,7 +193,7 @@ export interface FinAccount {
 }
 
 export type EntryType = 'receipt' | 'payment' | 'transfer' | 'exchange' | 'journal' | 'opening';
-export type EntrySource = 'archive' | 'manual' | 'course' | 'sale' | 'bank' | 'opening';
+export type EntrySource = 'archive' | 'manual' | 'course' | 'sale' | 'service' | 'bank' | 'opening';
 
 export interface EntryLine {
   account: string;
@@ -220,7 +232,7 @@ export interface FinEntry {
   approvedBy?: string;
   /** القيمة بالريال السعودي كما في النظام القديم (للأرشيف) */
   archiveSAR?: number;
-  links?: { courseId?: string; studentId?: string; enrollmentId?: string; paymentId?: string; saleId?: string };
+  links?: { courseId?: string; studentId?: string; enrollmentId?: string; paymentId?: string; saleId?: string; debtId?: string; orderId?: string; customerId?: string };
 }
 
 export type Balances = Record<string, Partial<Record<FinCurrency, number>>>;
@@ -238,4 +250,122 @@ export interface FinCounters {
   receipt: number;
   payment: number;
   journal: number;
+}
+
+/* ===================== الإشعارات والمهام والديون والعملاء ===================== */
+
+export type NotifyTopic = 'payments' | 'finance' | 'debts' | 'tasks' | 'enrollments';
+
+/** إشعار لمستخدم واحد (يُنسخ لكل مستلم) */
+export interface AppNotification {
+  id: string;
+  to: string;
+  from: string;
+  fromName: string;
+  topic: NotifyTopic;
+  title: string;
+  body: string;
+  link?: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export type TaskStatus = 'open' | 'submitted' | 'done' | 'returned';
+
+export interface Task {
+  id: string;
+  title: string;
+  details?: string;
+  assignee: string;
+  assigneeName: string;
+  createdBy: string;
+  createdByName: string;
+  dueDate?: string;
+  status: TaskStatus;
+  doneNote?: string;
+  reviewNote?: string;
+  history: { at: string; by: string; action: string; note?: string }[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface DebtPayment {
+  amount: number;
+  date: string;
+  cashAccount: string;
+  by: string;
+  entryId?: string;
+  note?: string;
+}
+
+/** دين: لنا (in) أو علينا (out) */
+export interface Debt {
+  id: string;
+  direction: 'in' | 'out';
+  party: string;
+  phone?: string;
+  amount: number;
+  currency: FinCurrency;
+  reason: string;
+  /** الحساب المقابل في دليل الحسابات (سلف/ذمم/مصروف/إيراد) */
+  account: string;
+  date: string;
+  dueDate?: string;
+  /** requested: طلب صرف بانتظار المحاسب، open: قائم، closed: مسدد */
+  status: 'requested' | 'open' | 'closed';
+  disbursedEntryId?: string;
+  payments: DebtPayment[];
+  createdBy: string;
+  createdAt: string;
+  notes?: string;
+}
+
+export interface Customer {
+  id: string;
+  name: string;
+  phone: string;
+  /** فرد / شركة / جهة حكومية / مدرسة / مؤسسة */
+  type: string;
+  /** الشخص المسؤول في الجهة */
+  contact?: string;
+  city?: string;
+  notes?: string;
+  source?: 'archive';
+  createdAt: string;
+  createdBy?: string;
+}
+
+export interface OrderReceipt {
+  no?: number;
+  amount: number;
+  date: string;
+  method: string;
+  entryId?: string;
+  archiveRef?: string;
+}
+
+/** طلب خدمة لعميل (اشتراك، استشارة، إعلان...) */
+export interface Order {
+  id: string;
+  customerId: string;
+  /** إذا كان الطلب دورة مقدمة لجهة */
+  courseId?: string;
+  customerName: string;
+  customerPhone?: string;
+  service: string;
+  revenueAccount: string;
+  date: string;
+  currency: FinCurrency;
+  total: number;
+  paid: number;
+  receipts: OrderReceipt[];
+  notes?: string;
+  by: string;
+  source?: 'archive';
+  createdAt: string;
+}
+
+export interface ServiceDef {
+  name: string;
+  account: string;
 }

@@ -6,6 +6,7 @@ import { exchangeLines, imbalance, simpleLines, SOURCE_LABEL, TYPE_LABEL, amount
 import { CURRENCY_LABEL, fmtDate, num, today } from '../../lib/format';
 import { exportReceipt } from '../../lib/exporter';
 import { useSettings } from '../../lib/hooks';
+import { notify } from '../../lib/ops';
 import type { EntryLine, EntryType, FinAccount, FinCurrency, FinEntry } from '../../lib/types';
 import { Badge, Button, Field, Input, Modal, Textarea, cx, errorText, toast } from '../../ui';
 import { AccountPicker, CurrencySelect } from './common';
@@ -100,8 +101,21 @@ export default function EntryForm({
   if (f.mode === 'transfer' && f.cash === f.toCash) problems.push('اختر صندوقين مختلفين');
   if (f.mode === 'exchange' && f.currency === f.toCurrency) problems.push('اختر عملتين مختلفتين');
 
+  const manager = can.deleteRecords(role);
+  // المصارفة لا تُعتمد إلا بتأكيد الإدارة (الإدارة ونائب المدير)
+  const needsManager = f.mode === 'exchange' && !manager;
+  const rateText = (() => {
+    const a = Number(f.amount) || 0;
+    const b = Number(f.toAmount) || 0;
+    if (!a || !b) return '';
+    return b >= a
+      ? `سعر الصرف: 1 ${CURRENCY_LABEL[f.currency]} = ${num(b / a)} ${CURRENCY_LABEL[f.toCurrency]}`
+      : `سعر الصرف: 1 ${CURRENCY_LABEL[f.toCurrency]} = ${num(a / b)} ${CURRENCY_LABEL[f.currency]}`;
+  })();
+
   const submit = async (status: 'posted' | 'draft') => {
     if (problems.length) return toast(problems[0], true);
+    if (needsManager) status = 'draft';
     setBusy(true);
     try {
       const draft = {
@@ -110,7 +124,9 @@ export default function EntryForm({
         lines,
         cashAccount: f.mode === 'receipt' || f.mode === 'payment' ? f.cash : undefined,
         person: f.person.trim() || undefined,
-        notes: f.notes.trim() || undefined,
+        notes:
+          (f.mode === 'exchange' && rateText && !f.notes.includes('سعر الصرف') ? `${rateText}${f.notes.trim() ? ' - ' + f.notes.trim() : ''}` : f.notes.trim()) ||
+          undefined,
         ref: f.ref.trim() || undefined,
         source: entry?.source || ('manual' as const),
         status,
@@ -118,7 +134,16 @@ export default function EntryForm({
       };
       if (entry) await updateEntry(entry, draft, profile!);
       else await createEntry(draft, profile!);
-      toast(isAgent || status === 'draft' ? 'تم الحفظ كمسودة بانتظار الاعتماد' : 'تم الحفظ');
+      if (needsManager || (status === 'draft' && isAgent)) {
+        await notify(
+          { id: profile!.id, name: profile!.name },
+          'finance',
+          needsManager ? 'طلب مصارفة بانتظار تأكيد الإدارة' : 'مسودة جديدة من الوكيل الذكي',
+          `${num(Number(f.amount) || 0)} ${CURRENCY_LABEL[f.currency]}${needsManager ? ` ← ${num(Number(f.toAmount) || 0)} ${CURRENCY_LABEL[f.toCurrency]} · ${rateText}` : ''}`,
+          { link: 'finance', roles: needsManager ? ['admin', 'deputy'] : ['admin', 'deputy', 'accountant'] }
+        );
+      }
+      toast(needsManager ? 'أُرسلت المصارفة لتأكيد الإدارة' : isAgent || status === 'draft' ? 'تم الحفظ كمسودة بانتظار الاعتماد' : 'تم الحفظ');
       onClose();
     } catch (e) {
       toast(errorText(e), true);
@@ -166,6 +191,7 @@ export default function EntryForm({
         method: accounts.names[entry.cashAccount || ''] || '',
         by: entry.by,
         title: entry.type === 'payment' ? 'سند صرف' : 'سند قبض',
+        code: entry.id,
       },
       settings
     ).catch((e) => toast(errorText(e), true));
@@ -186,11 +212,15 @@ export default function EntryForm({
           {entry && (entry.type === 'receipt' || entry.type === 'payment') && (
             <Button variant="outline" onClick={printReceipt}>{entry.type === 'payment' ? 'سند صرف PDF' : 'سند قبض PDF'}</Button>
           )}
-          {entry?.status === 'draft' && can.postEntries(role) && <Button variant="dark" onClick={approve} busy={busy}>اعتماد</Button>}
+          {entry?.status === 'draft' && can.postEntries(role) && (entry.type !== 'exchange' || manager) && (
+            <Button variant="dark" onClick={approve} busy={busy}>{entry.type === 'exchange' ? 'تأكيد المصارفة' : 'اعتماد'}</Button>
+          )}
           {canEdit && (
             <>
               {!isAgent && <Button variant="outline" onClick={() => submit('draft')} busy={busy}>حفظ كمسودة</Button>}
-              <Button onClick={() => submit(isAgent ? 'draft' : 'posted')} busy={busy}>{isAgent ? 'حفظ كمسودة' : 'حفظ واعتماد'}</Button>
+              <Button onClick={() => submit(isAgent ? 'draft' : 'posted')} busy={busy}>
+                {isAgent ? 'حفظ كمسودة' : needsManager ? 'إرسال لتأكيد الإدارة' : 'حفظ واعتماد'}
+              </Button>
             </>
           )}
         </>
@@ -295,12 +325,11 @@ export default function EntryForm({
                 <CurrencySelect value={f.toCurrency} onChange={(c) => set({ toCurrency: c })} />
               </div>
             </div>
-            {Number(f.amount) > 0 && Number(f.toAmount) > 0 && (
-              <p className="text-sm text-muted sm:col-span-2">
-                سعر الصرف: 1 {CURRENCY_LABEL[f.currency]} = {num(Math.max(f.toAmount / f.amount, f.amount / f.toAmount))}{' '}
-                {f.toAmount > f.amount ? CURRENCY_LABEL[f.toCurrency] : ''} (يُوازن القيد تلقائيا عبر حساب وسيط الصرافة)
-              </p>
-            )}
+            {rateText && <p className="font-bold text-brand-dark sm:col-span-2">{rateText}</p>}
+            <p className="text-sm text-muted sm:col-span-2">
+              يُوازن القيد تلقائيا عبر حساب وسيط الصرافة.{' '}
+              {needsManager && <b className="text-amber-700">المصارفة تُرسل للإدارة للتأكيد قبل اعتمادها.</b>}
+            </p>
           </div>
         )}
 

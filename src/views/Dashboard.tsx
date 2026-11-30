@@ -3,28 +3,32 @@ import { useAuth } from '../lib/auth';
 import { useCollection } from '../lib/store';
 import { can } from '../lib/roles';
 import { go } from '../lib/hooks';
-import { accountTotals, fmtDate, num, today, weekdayName } from '../lib/format';
-import type { Account, Student } from '../lib/types';
-import { Button, Card, Empty, PageHeader, Stat } from '../ui';
+import { CURRENCY_LABEL, accountTotals, fmtDate, num, today, weekdayName } from '../lib/format';
+import { useBalances, useDrafts, useFinAccounts, useFinMonths, useMonthEntries } from '../lib/finHooks';
+import { FIN_CURRENCIES, monthName, prevMonth } from '../lib/finance';
+import type { Account, Customer, Debt, FinCurrency, Student, Task } from '../lib/types';
+import { Button, Card, Empty, PageHeader, Stat, cx } from '../ui';
 import { useMyCourses } from './Courses';
-import { useBalances, useDrafts, useFinAccounts } from '../lib/finHooks';
-import { FIN_CURRENCIES } from '../lib/finance';
-import { CURRENCY_LABEL } from '../lib/format';
+import { periodTotals } from './finance/Finance';
+import TasksPanel from './Tasks';
+import Collections from './Collections';
 
+const fmtMulti = (o: Partial<Record<FinCurrency, number>>) =>
+  FIN_CURRENCIES.filter((c) => Math.abs(o[c] || 0) > 0.004)
+    .map((c) => `${num(o[c])} ${CURRENCY_LABEL[c]}`)
+    .join(' · ') || '0';
+
+/** أرصدة الصناديق والمصارف */
 function FinanceCard() {
   const accounts = useFinAccounts();
   const { balances, loading } = useBalances();
-  const drafts = useDrafts();
   const cash = accounts.cash.filter((a) => a.active);
   if (!accounts.loading && !accounts.list.length) return null;
   return (
     <Card className="mb-6">
       <div className="flex items-center justify-between border-b border-line p-4">
         <div className="font-extrabold">أرصدة الصناديق والمصارف</div>
-        <div className="flex items-center gap-3">
-          {drafts.data.length > 0 && <span className="text-sm font-bold text-amber-700">{drafts.data.length} مسودة بانتظار الاعتماد</span>}
-          <Button size="sm" variant="ghost" onClick={() => go('finance')}>المالية</Button>
-        </div>
+        <Button size="sm" variant="ghost" onClick={() => go('finance')}>المالية</Button>
       </div>
       {loading ? (
         <Empty>جار الحساب…</Empty>
@@ -34,7 +38,7 @@ function FinanceCard() {
             <div key={a.id} className="rounded-lg bg-paper p-3">
               <div className="text-sm font-bold text-muted">{a.name}</div>
               {FIN_CURRENCIES.filter((c) => Math.abs(balances[a.id]?.[c] || 0) > 0.004).map((c) => (
-                <div key={c} className="text-lg font-extrabold">
+                <div key={c} className={cx('text-lg font-extrabold', (balances[a.id]![c] || 0) < 0 && 'text-red-700')}>
                   <span className="ltr">{num(balances[a.id]![c])}</span> <span className="text-sm">{CURRENCY_LABEL[c]}</span>
                 </div>
               ))}
@@ -47,18 +51,81 @@ function FinanceCard() {
   );
 }
 
+/** أداء الشهر الحالي ماليا */
+function MonthCard() {
+  const accounts = useFinAccounts();
+  const m = today().slice(0, 7);
+  const q = useMonthEntries(m);
+  const t = useMemo(() => periodTotals(q.data, accounts.map), [q.data, accounts.map]);
+  const profit = Object.fromEntries(FIN_CURRENCIES.map((c) => [c, (t.revenue[c] || 0) - (t.expense[c] || 0)])) as Partial<Record<FinCurrency, number>>;
+  return (
+    <div className="mb-6 grid gap-3 sm:grid-cols-3">
+      <Stat label={`الإيرادات - ${monthName(m)}`} value={<span className="text-lg text-emerald-700">{fmtMulti(t.revenue)}</span>} />
+      <Stat label="المصروفات" value={<span className="text-lg text-red-700">{fmtMulti(t.expense)}</span>} />
+      <Stat label="صافي الربح" value={<span className="text-lg">{fmtMulti(profit)}</span>} />
+    </div>
+  );
+}
+
+/** تنبيهات تحتاج إجراء */
+function Alerts() {
+  const { profile } = useAuth();
+  const role = profile?.role;
+  const manager = can.manageTasks(role);
+  const fin = can.accounting(role);
+  const drafts = useDrafts(fin);
+  const debts = useCollection<Debt>('debts', [['status', 'requested']], can.viewDebts(role));
+  const tasks = useCollection<Task>('tasks', [['status', 'submitted']], manager);
+  const months = useFinMonths();
+  const exchanges = drafts.data.filter((d) => d.type === 'exchange');
+  const otherDrafts = drafts.data.length - exchanges.length;
+  const lastMonth = prevMonth(today().slice(0, 7));
+  const unlockedOld = fin && months.data.length > 0 && !months.map.get(lastMonth)?.locked && can.lockMonths(role);
+
+  const items: { text: string; link: string; tone: string }[] = [];
+  if (manager && exchanges.length) items.push({ text: `${exchanges.length} مصارفة بانتظار تأكيدك`, link: 'finance', tone: 'amber' });
+  if (fin && can.postEntries(role) && otherDrafts) items.push({ text: `${otherDrafts} مسودة مالية بانتظار الاعتماد`, link: 'finance', tone: 'amber' });
+  if (debts.data.length && can.postEntries(role)) items.push({ text: `${debts.data.length} طلب صرف بانتظار المحاسب`, link: 'finance', tone: 'amber' });
+  if (manager && tasks.data.length) items.push({ text: `${tasks.data.length} مهمة منجزة بانتظار مراجعتك`, link: '', tone: 'blue' });
+  if (unlockedOld) items.push({ text: `لم يُقفل شهر ${monthName(lastMonth)} بعد`, link: 'finance', tone: 'gray' });
+  if (!items.length) return null;
+  return (
+    <div className="mb-6 flex flex-wrap gap-2">
+      {items.map((i) => (
+        <button
+          key={i.text}
+          onClick={() => go(i.link)}
+          className={cx(
+            'rounded-lg border px-3 py-2 text-sm font-bold',
+            i.tone === 'amber' && 'border-amber-300 bg-amber-50 text-amber-800',
+            i.tone === 'blue' && 'border-brand bg-brand-soft text-brand-dark',
+            i.tone === 'gray' && 'border-line bg-white text-ink-2'
+          )}
+        >
+          {i.text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export default function Dashboard() {
   const { profile } = useAuth();
-  const staff = can.staff(profile?.role);
+  const role = profile?.role;
+  const staff = can.staff(role);
+  const fees = can.fees(role);
+  const manager = can.manageTasks(role);
   const { courses, enrollments, trainer } = useMyCourses();
-  const students = useCollection<Student>('students', [], staff);
-  const accounts = useCollection<Account>('accounts', [], staff);
+  const students = useCollection<Student>('students', [], staff || role === 'accountant');
+  const customers = useCollection<Customer>('customers', [], staff || role === 'accountant');
+  const accounts = useCollection<Account>('accounts', [], fees);
   const t = today();
+  const m = t.slice(0, 7);
 
   const counts = useMemo(() => {
-    const m = new Map<string, number>();
-    enrollments.data.forEach((e) => m.set(e.courseId, (m.get(e.courseId) || 0) + 1));
-    return m;
+    const mp = new Map<string, number>();
+    enrollments.data.forEach((e) => mp.set(e.courseId, (mp.get(e.courseId) || 0) + 1));
+    return mp;
   }, [enrollments.data]);
 
   const active = courses.data.filter((c) => c.status === 'open' || c.status === 'running');
@@ -70,16 +137,22 @@ export default function Dashboard() {
     .sort((a, b) => a.sessionDates[0].localeCompare(b.sessionDates[0]))
     .slice(0, 5);
 
-  const remaining = useMemo(() => {
-    const r = { SAR: 0, YER: 0 };
+  // تحصيل كل دورة حالية: المستحق والمدفوع بكل عملة
+  const progress = useMemo(() => {
+    const byCourse = new Map<string, { due: Partial<Record<FinCurrency, number>>; paid: Partial<Record<FinCurrency, number>> }>();
     accounts.data.forEach((a) => {
-      const x = accountTotals(a).remaining;
-      if (x > 0) r[a.currency] += x;
+      const x = accountTotals(a);
+      const p = byCourse.get(a.courseId) || { due: {}, paid: {} };
+      p.due[a.currency] = (p.due[a.currency] || 0) + x.due;
+      p.paid[a.currency] = (p.paid[a.currency] || 0) + x.paid;
+      byCourse.set(a.courseId, p);
     });
-    return r;
+    return byCourse;
   }, [accounts.data]);
 
+  const newStudents = students.data.filter((s) => (s.createdAt || '').slice(0, 7) === m).length;
   const hour = new Date().getHours();
+
   return (
     <>
       <PageHeader
@@ -87,62 +160,114 @@ export default function Dashboard() {
         subtitle={`${weekdayName(t)} ${fmtDate(t)}`}
       />
 
-      {can.accounting(profile?.role) && <FinanceCard />}
+      <Alerts />
 
-      {staff && (
+      {(staff || role === 'accountant') && (
         <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Stat label="الطلاب" value={num(students.data.length)} />
+          <Stat label="الطلاب" value={num(students.data.length)} sub={newStudents ? `${newStudents} جديد هذا الشهر` : undefined} />
           <Stat label="الدورات الحالية" value={num(active.length)} sub={`${num(active.reduce((s, c) => s + (counts.get(c.id) || 0), 0))} طالب مسجل`} />
-          <Stat label="المتبقي بالسعودي" value={num(remaining.SAR)} sub="ريال سعودي" />
-          <Stat label="المتبقي باليمني" value={num(remaining.YER)} sub="ريال يمني" />
+          <Stat label="العملاء" value={num(customers.data.length)} sub={`${customers.data.filter((c) => c.type !== 'فرد').length} جهة`} />
+          <Stat label="كل الدورات" value={num(courses.data.length)} sub={`${courses.data.filter((c) => c.status === 'done').length} منتهية`} />
         </div>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <div className="border-b border-line p-4 font-extrabold">دورات اليوم</div>
-          {todays.length === 0 ? (
-            <Empty>لا توجد أيام تدريبية اليوم.</Empty>
-          ) : (
-            <div className="divide-y divide-line">
-              {todays.map(({ c, day }) => (
-                <div key={c.id} className="flex items-center justify-between gap-3 p-4">
-                  <div>
-                    <div className="font-bold">{c.name}</div>
-                    <div className="text-sm text-muted">
-                      اليوم {day} من {c.sessionDates.length}
-                      {c.time && ` · ${c.time}`}
-                      {!trainer && c.trainerName && ` · ${c.trainerName}`}
-                    </div>
-                  </div>
-                  <Button size="sm" onClick={() => go(`courses/${c.id}`)}>التحضير</Button>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
+      {can.accounting(role) && role !== 'ai_agent' && <MonthCard />}
+      {can.accounting(role) && <FinanceCard />}
 
-        <Card>
-          <div className="border-b border-line p-4 font-extrabold">{trainer ? 'دوراتي الحالية' : 'تبدأ قريبا'}</div>
-          {(trainer ? active : upcoming).length === 0 ? (
-            <Empty>لا توجد دورات.</Empty>
-          ) : (
-            <div className="divide-y divide-line">
-              {(trainer ? active : upcoming).map((c) => (
-                <button key={c.id} onClick={() => go(`courses/${c.id}`)} className="flex w-full items-center justify-between gap-3 p-4 text-right hover:bg-paper/50">
-                  <div>
-                    <div className="font-bold">{c.name}</div>
-                    <div className="text-sm text-muted">
-                      تبدأ {fmtDate(c.sessionDates[0])} · {counts.get(c.id) || 0} طالب
+      <TasksPanel />
+
+      {(staff || role === 'accountant') && <Collections limit={8} title="المطلوب تحصيله (من عليهم مبالغ)" />}
+
+      {fees && active.length > 0 && (
+        <Card className="mb-6">
+          <div className="border-b border-line p-4 font-extrabold">الدورات الحالية والتحصيل</div>
+          <div className="divide-y divide-line">
+            {active.map((c) => {
+              const p = progress.get(c.id);
+              const n = counts.get(c.id) || 0;
+              return (
+                <button key={c.id} onClick={() => go(`courses/${c.id}`)} className="block w-full p-4 text-right hover:bg-paper/50">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold">{c.name}</span>
+                      <span className="mr-2 text-sm text-muted">
+                        {n}{c.seats ? ` / ${c.seats}` : ''} طالب{c.customerName ? ` · ${c.customerName}` : ''}{c.trainerName ? ` · ${c.trainerName}` : ''}
+                      </span>
+                    </div>
+                    <div className="text-sm">
+                      {p
+                        ? FIN_CURRENCIES.filter((cur) => (p.due[cur] || 0) > 0).map((cur) => (
+                            <span key={cur} className="mr-3">
+                              {num(p.paid[cur])} / {num(p.due[cur])} {CURRENCY_LABEL[cur]}
+                            </span>
+                          ))
+                        : <span className="text-muted">لا رسوم</span>}
                     </div>
                   </div>
-                  <span className="text-sm font-bold text-brand">فتح</span>
+                  {p &&
+                    FIN_CURRENCIES.filter((cur) => (p.due[cur] || 0) > 0).map((cur) => {
+                      const pct = Math.min(100, Math.round(((p.paid[cur] || 0) / (p.due[cur] || 1)) * 100));
+                      return (
+                        <div key={cur} className="mt-2 h-2 overflow-hidden rounded-full bg-paper">
+                          <div className={cx('h-full rounded-full', pct >= 100 ? 'bg-emerald-500' : 'bg-brand')} style={{ width: `${pct}%` }} />
+                        </div>
+                      );
+                    })}
                 </button>
-              ))}
-            </div>
-          )}
+              );
+            })}
+          </div>
         </Card>
-      </div>
+      )}
+
+      {role !== 'ai_agent' && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Card>
+            <div className="border-b border-line p-4 font-extrabold">دورات اليوم</div>
+            {todays.length === 0 ? (
+              <Empty>لا توجد أيام تدريبية اليوم.</Empty>
+            ) : (
+              <div className="divide-y divide-line">
+                {todays.map(({ c, day }) => (
+                  <div key={c.id} className="flex items-center justify-between gap-3 p-4">
+                    <div>
+                      <div className="font-bold">{c.name}</div>
+                      <div className="text-sm text-muted">
+                        اليوم {day} من {c.sessionDates.length}
+                        {c.time && ` · ${c.time}`}
+                        {!trainer && c.trainerName && ` · ${c.trainerName}`}
+                      </div>
+                    </div>
+                    {role !== 'accountant' && <Button size="sm" onClick={() => go(`courses/${c.id}`)}>التحضير</Button>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card>
+            <div className="border-b border-line p-4 font-extrabold">{trainer ? 'دوراتي الحالية' : 'تبدأ قريبا'}</div>
+            {(trainer ? active : upcoming).length === 0 ? (
+              <Empty>لا توجد دورات.</Empty>
+            ) : (
+              <div className="divide-y divide-line">
+                {(trainer ? active : upcoming).map((c) => (
+                  <button key={c.id} onClick={() => go(`courses/${c.id}`)} className="flex w-full items-center justify-between gap-3 p-4 text-right hover:bg-paper/50">
+                    <div>
+                      <div className="font-bold">{c.name}</div>
+                      <div className="text-sm text-muted">
+                        تبدأ {fmtDate(c.sessionDates[0])} · {counts.get(c.id) || 0} طالب
+                      </div>
+                    </div>
+                    <span className="text-sm font-bold text-brand">فتح</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+      {manager && <p className="mt-6 text-center text-xs text-muted">تظهر هنا التنبيهات والمهام والتحصيل والأداء المالي للشهر الحالي.</p>}
     </>
   );
 }

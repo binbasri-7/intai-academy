@@ -18,7 +18,8 @@ service cloud.firestore {
 
     function isAdmin()      { return hasRole(['admin']); }
     function isManager()    { return hasRole(['admin', 'deputy']); }
-    function canCourses()   { return hasRole(['admin', 'deputy', 'registrar']); }
+    // السكرتير له كل صلاحيات مسؤول التسجيل
+    function canCourses()   { return hasRole(['admin', 'deputy', 'registrar', 'secretary']); }
     function isStaff()      { return hasRole(['admin', 'deputy', 'registrar', 'secretary']); }
     function isTrainer()    { return hasRole(['trainer']); }
     // قراءة البيانات للمطابقة (المحاسب والوكيل: قراءة فقط)
@@ -63,7 +64,7 @@ service cloud.firestore {
             && request.resource.data.role == 'admin'
             && request.resource.data.active == true);
       allow update: if isAdmin()
-        || (active() && request.auth.uid == uid && onlyChanges(['name', 'phone', 'updatedAt']));
+        || (active() && request.auth.uid == uid && onlyChanges(['name', 'phone', 'mute', 'updatedAt']));
       allow delete: if isAdmin() && uid != request.auth.uid;
     }
 
@@ -150,7 +151,14 @@ service cloud.firestore {
     match /fin_entries/{id} {
       allow read: if canFinRead();
 
-      allow create: if !monthLocked(request.resource.data.month) && (
+      // المصارفة (بيع عملة بأخرى) لا تُعتمد إلا من الإدارة أو نائب المدير
+      function exchangeOk() {
+        return request.resource.data.type != 'exchange' || request.resource.data.status != 'posted' || isManager()
+          || (resource != null && resource.data.type == 'exchange' && resource.data.status == 'posted'
+              && request.resource.data.lines == resource.data.lines);
+      }
+
+      allow create: if !monthLocked(request.resource.data.month) && exchangeOk() && (
         canFinWrite()
         // الوكيل الذكي: مسودات فقط وباسم "ذكاء اصطناعي"
         || (isAgent()
@@ -159,13 +167,13 @@ service cloud.firestore {
             && request.resource.data.source in ['manual', 'bank'])
         // سندات القبض المرتبطة بدفعات الدورات والمبيعات (ينشئها الموظفون دون قراءة المالية)
         || (canFees()
-            && request.resource.data.source in ['course', 'sale']
+            && request.resource.data.source in ['course', 'sale', 'service']
             && request.resource.data.type == 'receipt'
             && request.resource.data.status == 'posted')
       );
 
       allow update: if !monthLocked(resource.data.month)
-        && !monthLocked(request.resource.data.month) && (
+        && !monthLocked(request.resource.data.month) && exchangeOk() && (
           canFinWrite()
           || (isAgent()
               && resource.data.status == 'draft'
@@ -175,6 +183,53 @@ service cloud.firestore {
         );
 
       allow delete: if isManager() && !monthLocked(resource.data.month);
+    }
+  
+    /* ======================= العملاء وطلبات الخدمات ======================= */
+
+    match /customers/{id} {
+      allow read: if canView();
+      allow create, update: if isStaff() || hasRole(['accountant']);
+      allow delete: if isManager();
+    }
+
+    match /orders/{id} {
+      allow read: if canView();
+      allow create, update: if canFees();
+      allow delete: if isManager();
+    }
+
+    /* ======================= الديون ======================= */
+
+    // يراها من يتابع التحصيل، ويسجلها ويصرفها ويحصلها المحاسب والإدارة
+    match /debts/{id} {
+      allow read: if hasRole(['admin', 'deputy', 'accountant', 'registrar', 'secretary', 'ai_agent']);
+      allow create, update: if canFinWrite();
+      allow delete: if isManager();
+    }
+
+    /* ======================= المهام ======================= */
+
+    match /tasks/{id} {
+      allow read: if isManager() || (active() && resource.data.assignee == request.auth.uid);
+      allow create: if isManager();
+      // المكلف يعلن الإنجاز فقط؛ القبول أو الإعادة للإدارة
+      allow update: if isManager()
+        || (active() && resource.data.assignee == request.auth.uid
+            && resource.data.status in ['open', 'returned']
+            && request.resource.data.status == 'submitted'
+            && onlyChanges(['status', 'doneNote', 'updatedAt', 'history']));
+      allow delete: if isManager();
+    }
+
+    /* ======================= الإشعارات ======================= */
+
+    // نسخة لكل مستلم: يقرؤها ويعلمها مقروءة ويحذفها صاحبها فقط
+    match /notifications/{id} {
+      allow read: if signedIn() && resource.data.to == request.auth.uid;
+      allow create: if active() && request.resource.data.from == request.auth.uid && request.resource.data.read == false;
+      allow update: if signedIn() && resource.data.to == request.auth.uid && onlyChanges(['read']);
+      allow delete: if signedIn() && resource.data.to == request.auth.uid;
     }
   }
 }

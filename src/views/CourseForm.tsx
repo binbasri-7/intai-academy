@@ -1,14 +1,17 @@
 import { useState } from 'react';
 import { saveCourse } from '../lib/api';
+import { useCollection } from '../lib/store';
 import { useUsers } from '../lib/hooks';
 import { STATUS_LABEL, WEEKDAYS, fmtDate, generateDates, today, weekdayName } from '../lib/format';
-import type { Course, CourseStatus } from '../lib/types';
+import type { Course, CourseStatus, Customer } from '../lib/types';
 import { Button, Field, Input, Modal, Select, Textarea, cx, errorText, toast } from '../ui';
 
 type Draft = Omit<Course, 'id' | 'createdAt'> & { id?: string };
 
 export default function CourseForm({ course, onClose, onSaved }: { course?: Course | null; onClose: () => void; onSaved?: (id: string) => void }) {
   const users = useUsers();
+  const customers = useCollection<Customer>('customers');
+  const orgs = customers.data.filter((c) => c.type !== 'فرد').sort((a, b) => a.name.localeCompare(b.name, 'ar'));
   const trainers = users.data.filter((u) => u.active && (u.role === 'trainer' || u.id === course?.trainerId));
   const [f, setF] = useState<Draft>(() =>
     course
@@ -58,6 +61,7 @@ export default function CourseForm({ course, onClose, onSaved }: { course?: Cour
         {
           ...f,
           name: f.name.trim(),
+          customerName: orgs.find((o) => o.id === f.customerId)?.name || '',
           trainerName: t?.name || '',
           daysCount: f.sessionDates.length,
           priceSAR: Number(f.priceSAR) || 0,
@@ -113,6 +117,14 @@ export default function CourseForm({ course, onClose, onSaved }: { course?: Cour
           <Select value={f.mode} onChange={(e) => setF({ ...f, mode: e.target.value })}>
             <option>حضوري</option>
             <option>أونلاين</option>
+          </Select>
+        </Field>
+        <Field label="الجهة المستفيدة (إن كانت الدورة لجهة)" hint="شركة أو مدرسة أو مؤسسة من قسم العملاء">
+          <Select value={f.customerId || ''} onChange={(e) => setF({ ...f, customerId: e.target.value })}>
+            <option value="">دورة عامة (أفراد)</option>
+            {orgs.map((o) => (
+              <option key={o.id} value={o.id}>{o.name}</option>
+            ))}
           </Select>
         </Field>
         <Field label="حساب الإيراد في المالية">

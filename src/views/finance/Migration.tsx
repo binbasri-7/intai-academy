@@ -9,7 +9,8 @@ import { ACC, DEFAULT_CUTOFF, DEFAULT_METHOD_ACCOUNTS, cutoffOf, monthName, prev
 import { createEntry, ensureCounters, existingEntryIds, lockMonth, writeEntries } from '../../lib/finApi';
 import { CURRENCY_LABEL, fmtDate, normalize, num } from '../../lib/format';
 import { useFinMonths } from '../../lib/finHooks';
-import type { Account, Course, Enrollment, FinEntry, Payment, Sale } from '../../lib/types';
+import { buildHistory, writeHistory, type HistoryPlan } from '../../lib/history';
+import type { Account, Course, Customer, Enrollment, FinEntry, Payment, Sale, Student } from '../../lib/types';
 import { Badge, Button, Card, Field, Input, Table, Td, errorText, toast } from '../../ui';
 import { FIRST_MONTH, monthsBetween } from './common';
 
@@ -66,6 +67,42 @@ export default function Migration() {
   const [openYER, setOpenYER] = useState(51810);
   const [pays, setPays] = useState<PayRow[] | null>(null);
   const [sync, setSync] = useState<string>('');
+  const [hist, setHist] = useState<HistoryPlan | null>(null);
+  const [histDone, setHistDone] = useState('');
+
+  /* 7. بناء الدورات والطلاب والعملاء السابقين من سندات الأرشيف */
+  const analyzeHistory = () =>
+    run('hist', async () => {
+      const [archSnap, stSnap, cuSnap, accSnap] = await Promise.all([
+        getDocs(query(collection(db, 'fin_entries'), where('source', '==', 'archive'))),
+        getDocs(collection(db, 'students')),
+        getDocs(collection(db, 'customers')),
+        getDocs(collection(db, 'accounts')),
+      ]);
+      const linkedRefs = new Set<string>();
+      // السندات المربوطة بدفعات طلاب حاليين (الخطوة 5) لا تُكرر
+      accSnap.docs.forEach((d) => {
+        if (d.id.startsWith('arch_e_')) return;
+        ((d.data() as Account).payments || []).forEach((p) => p.archiveRef && linkedRefs.add(p.archiveRef));
+      });
+      setHist(
+        buildHistory(
+          archSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FinEntry, 'id'>) })),
+          {
+            students: stSnap.docs.filter((d) => !d.id.startsWith('arch_s_')).map((d) => ({ id: d.id, ...(d.data() as Omit<Student, 'id'>) })),
+            customers: cuSnap.docs.filter((d) => !d.id.startsWith('arch_cu_')).map((d) => ({ id: d.id, ...(d.data() as Omit<Customer, 'id'>) })),
+            linkedRefs,
+          }
+        )
+      );
+    });
+  const importHistory = () =>
+    run('histw', async () => {
+      if (!hist) return;
+      const r = await writeHistory(hist, setProgress);
+      setHistDone(r.written ? `أُضيف ${r.written} سجل (دورات وطلاب وتسجيلات وعملاء وطلبات).` : 'كل البيانات موجودة مسبقا، لم يُضف شيء.');
+      toast('تم بناء البيانات السابقة');
+    });
 
   const run = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
@@ -398,6 +435,44 @@ export default function Migration() {
         <Button onClick={doSync} busy={busy === 'sync'} disabled={!!busy || !settings.financeEnabled}>مزامنة</Button>
         {progress && busy === 'sync' && <span className="mr-3 text-sm text-muted">{progress}</span>}
         {sync && <p className="mt-3 text-sm font-bold text-emerald-700">{sync}</p>}
+      </Step>
+
+      <Step n={7} title="بناء الدورات والطلاب والعملاء السابقين من الأرشيف" done={!!histDone}>
+        <p className="mb-3 text-sm text-muted">
+          يقرأ سندات القبض المرحلة، ويُنشئ منها: الدورات السابقة (بأسماء موحدة، وتُقسم إلى دفعات إذا تباعدت التواريخ)، والطلاب وتسجيلاتهم ودفعاتهم المؤرشفة،
+          والعملاء (أفراد وجهات) وطلبات خدماتهم (اشتراكات قوقل وكانفا وجيميناي، استشارات، كتب، إعلانات، ودورات الجهات). الطالب أو العميل الموجود بنفس الاسم يُربط
+          ولا يُكرر، والسندات المربوطة بدفعات حالية لا تُكرر. لا يُنشئ أي قيد مالي جديد.
+        </p>
+        <Button variant="outline" onClick={analyzeHistory} busy={busy === 'hist'} disabled={!!busy}>تحليل الأرشيف</Button>
+        {hist && (
+          <div className="mt-4 space-y-3">
+            <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-5">
+              <div className="rounded-lg bg-paper p-3"><div className="text-muted">دورات</div><b className="text-lg">{hist.courses.length}</b></div>
+              <div className="rounded-lg bg-paper p-3"><div className="text-muted">طلاب جدد</div><b className="text-lg">{hist.students.length}</b>{hist.reusedStudents ? <div className="text-xs text-muted">+ {hist.reusedStudents} موجود</div> : null}</div>
+              <div className="rounded-lg bg-paper p-3"><div className="text-muted">تسجيلات</div><b className="text-lg">{hist.enrollments.length}</b></div>
+              <div className="rounded-lg bg-paper p-3"><div className="text-muted">عملاء جدد</div><b className="text-lg">{hist.customers.length}</b>{hist.reusedCustomers ? <div className="text-xs text-muted">+ {hist.reusedCustomers} موجود</div> : null}</div>
+              <div className="rounded-lg bg-paper p-3"><div className="text-muted">طلبات خدمات/جهات</div><b className="text-lg">{hist.orders.length}</b></div>
+            </div>
+            <p className="text-xs text-muted">
+              من {hist.totalReceipts} سند قبض: {hist.skipped.linked} مربوط مسبقا بدفعات حالية، و{hist.skipped.other} ليست إيرادات (رأس مال، مؤسسة حياة...) فلا تُستورد.
+            </p>
+            <Table head={['الدورة', 'النوع', 'البداية', 'سندات', 'طلاب', 'الجهة']}>
+              {hist.courses.map((c) => (
+                <tr key={c.id}>
+                  <Td className="font-bold">{c.name}</Td>
+                  <Td>{c.mode}</Td>
+                  <Td className="whitespace-nowrap">{fmtDate(c.startDate)}</Td>
+                  <Td>{c.receipts}</Td>
+                  <Td>{c.students || '—'}</Td>
+                  <Td className="text-sm">{c.customerName || ''}</Td>
+                </tr>
+              ))}
+            </Table>
+            <Button onClick={importHistory} busy={busy === 'histw'} disabled={!!busy}>استيراد البيانات السابقة</Button>
+            {progress && busy === 'histw' && <span className="mr-3 text-sm text-muted">{progress}</span>}
+            {histDone && <p className="text-sm font-bold text-emerald-700">{histDone}</p>}
+          </div>
+        )}
       </Step>
     </div>
   );

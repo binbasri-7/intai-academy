@@ -3,6 +3,49 @@ import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from 
 import { useAuth } from '../lib/auth';
 import { ROLE_LABELS, ROLE_DESCRIPTIONS } from '../lib/roles';
 import { Button, Card, Field, Input, PageHeader, errorText, toast } from '../ui';
+import { TOPIC_LABEL, TOPIC_ROLES, setMute } from '../lib/ops';
+import type { NotifyTopic } from '../lib/types';
+
+function NotifyPrefs() {
+  const { profile } = useAuth();
+  const [perm, setPerm] = useState(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
+  if (!profile) return null;
+  const topics = (Object.keys(TOPIC_LABEL) as NotifyTopic[]).filter((t) => t === 'tasks' || TOPIC_ROLES[t].includes(profile.role) || (t === 'enrollments' && profile.role === 'trainer'));
+  const mute = profile.mute || [];
+  const toggle = (t: NotifyTopic) =>
+    setMute(profile.id, mute.includes(t) ? mute.filter((x) => x !== t) : [...mute, t]).then(
+      () => toast('تم الحفظ'),
+      (e) => toast(errorText(e), true)
+    );
+  const enable = async () => {
+    if (typeof Notification === 'undefined') return toast('المتصفح لا يدعم الإشعارات', true);
+    const r = await Notification.requestPermission();
+    setPerm(r);
+    toast(r === 'granted' ? 'تم تفعيل إشعارات الجهاز' : 'لم يُسمح بالإشعارات من المتصفح', r !== 'granted');
+  };
+  return (
+    <Card className="space-y-3 p-5 md:col-span-2">
+      <div className="font-extrabold">الإشعارات</div>
+      <p className="text-sm text-muted">اختر ما يهمك. تصلك الإشعارات داخل النظام، وعلى الجهاز إذا فعّلتها.</p>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {topics.map((t) => (
+          <label key={t} className="flex items-center gap-3 rounded-lg border border-line p-3">
+            <input type="checkbox" checked={!mute.includes(t)} onChange={() => toggle(t)} />
+            <span className="text-sm font-bold">{TOPIC_LABEL[t]}</span>
+          </label>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        {perm === 'granted' ? (
+          <span className="text-sm font-bold text-emerald-700">إشعارات الجهاز مفعلة</span>
+        ) : (
+          <Button variant="outline" onClick={enable} disabled={perm === 'unsupported'}>تفعيل إشعارات الجهاز</Button>
+        )}
+        <span className="text-xs text-muted">على الآيفون: ثبّت التطبيق على الشاشة الرئيسية أولا ثم فعّل الإشعارات من داخله.</span>
+      </div>
+    </Card>
+  );
+}
 
 export default function AccountView() {
   const { user, profile } = useAuth();
@@ -49,6 +92,7 @@ export default function AccountView() {
           </Field>
           <Button onClick={change} busy={busy}>تغيير</Button>
         </Card>
+        <NotifyPrefs />
       </div>
     </>
   );

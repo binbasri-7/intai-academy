@@ -14,6 +14,8 @@ import Users from './views/Users';
 import SettingsView from './views/Settings';
 import AccountView from './views/Account';
 import Finance from './views/finance/Finance';
+import Customers from './views/Customers';
+import { Bell, NotificationWatcher } from './views/Notifications';
 import { downloadBackup } from './lib/backup';
 import { isDirty, onDirtyChange } from './lib/session';
 import { Modal, errorText, toast } from './ui';
@@ -29,6 +31,7 @@ const NAV: NavItem[] = [
   { key: '', label: 'الرئيسية', show: () => true },
   { key: 'students', label: 'الطلاب', show: (r) => can.staff(r) || r === 'accountant' },
   { key: 'courses', label: 'الدورات', show: (r) => r !== 'ai_agent' },
+  { key: 'customers', label: 'العملاء', show: (r) => can.staff(r) || r === 'accountant' },
   { key: 'products', label: 'المنتجات', show: (r) => can.staff(r) || r === 'accountant' },
   { key: 'finance', label: 'المالية', show: (r) => can.accounting(r) },
   { key: 'users', label: 'المستخدمون', show: (r) => can.manageUsers(r) },
@@ -111,6 +114,7 @@ export default function App() {
   else if (section === 'courses') page = route[1] ? <CourseDetail id={route[1]} /> : <Courses />;
   else if (section === 'products') page = <Products />;
   else if (section === 'finance') page = <Finance />;
+  else if (section === 'customers') page = <Customers id={route[1]} />;
   else if (section === 'users') page = <Users />;
   else if (section === 'settings') page = <SettingsView />;
   else if (section === 'account') page = <AccountView />;
@@ -160,8 +164,9 @@ export default function App() {
     <div className="min-h-dvh lg:flex">
       {/* الشريط الجانبي (شاشات كبيرة) */}
       <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col justify-between border-l border-line bg-white p-5 lg:flex">
-        <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-5">
           {brand}
+          <Bell />
           {nav}
         </div>
         {userBox}
@@ -170,7 +175,10 @@ export default function App() {
       {/* الشريط العلوي (الجوال) */}
       <header className="sticky top-0 z-30 flex items-center justify-between border-b border-line bg-white/95 px-4 py-2.5 backdrop-blur lg:hidden">
         {brand}
-        <Button variant="outline" size="sm" onClick={() => setMenu(true)}>القائمة</Button>
+        <div className="flex items-center gap-2">
+          <Bell compact />
+          <Button variant="outline" size="sm" onClick={() => setMenu(true)}>القائمة</Button>
+        </div>
       </header>
 
       {menu && (
@@ -211,6 +219,7 @@ export default function App() {
           <p className="mt-2 text-sm text-muted">تُنزل ملفين: JSON للاستعادة و Excel للقراءة.</p>
         </Modal>
       )}
+      <NotificationWatcher />
       <Toaster />
     </div>
   );

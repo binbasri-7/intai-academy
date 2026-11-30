@@ -25,9 +25,16 @@ export const can = {
   manageUsers: (r?: Role) => is(r, ['admin']),
   settings: (r?: Role) => is(r, ['admin', 'deputy']),
   deleteRecords: (r?: Role) => is(r, ['admin', 'deputy']),
-  editCourses: (r?: Role) => is(r, ['admin', 'deputy', 'registrar']),
-  removeEnrollment: (r?: Role) => is(r, ['admin', 'deputy', 'registrar']),
-  editProducts: (r?: Role) => is(r, ['admin', 'deputy', 'registrar']),
+  // السكرتير له كل صلاحيات مسؤول التسجيل (يمكن أن يكون شخصا واحدا أو شخصين)
+  editCourses: (r?: Role) => is(r, ['admin', 'deputy', 'registrar', 'secretary']),
+  removeEnrollment: (r?: Role) => is(r, ['admin', 'deputy', 'registrar', 'secretary']),
+  editProducts: (r?: Role) => is(r, ['admin', 'deputy', 'registrar', 'secretary']),
+  /** إنشاء المهام ومراجعتها */
+  manageTasks: (r?: Role) => is(r, ['admin', 'deputy']),
+  /** الديون: رؤية قائمة المطلوب تحصيله */
+  viewDebts: (r?: Role) => is(r, ['admin', 'deputy', 'accountant', 'registrar', 'secretary', 'ai_agent']),
+  /** تسجيل دين/طلب مبلغ */
+  addDebts: (r?: Role) => is(r, ['admin', 'deputy', 'accountant']),
   /** إضافة وتعديل الطلاب والتسجيل في الدورات والبيع */
   staff: (r?: Role) => is(r, ['admin', 'deputy', 'registrar', 'secretary']),
   /** قراءة الطلاب والدورات والمنتجات (المحاسب والوكيل للمطابقة: قراءة فقط) */
@@ -51,8 +58,8 @@ export const ROLE_DESCRIPTIONS: Record<Role, string> = {
   admin: 'كل الصلاحيات، وإدارة المستخدمين والإعدادات، وترحيل الأرشيف',
   deputy: 'كل البيانات والمالية والإعدادات والحذف، دون إدارة المستخدمين',
   accountant: 'قسم المالية كاملا دون حذف، وتسجيل دفعات الطلاب، وقراءة الطلاب والدورات والمبيعات للمطابقة',
-  registrar: 'الطلاب، إنشاء وتعديل الدورات، التسجيل والمدفوعات، الحضور، المنتجات (بدون المالية)',
-  secretary: 'الطلاب، التسجيل في الدورات والمدفوعات، الحضور، البيع (بدون المالية)',
+  registrar: 'الطلاب والعملاء، إنشاء وتعديل الدورات، التسجيل والمدفوعات، الحضور، المنتجات، متابعة المطلوب تحصيله (بدون المالية)',
+  secretary: 'نفس صلاحيات مسؤول التسجيل: الطلاب والعملاء، الدورات، التسجيل والمدفوعات، الحضور، المنتجات، متابعة المطلوب تحصيله (بدون المالية)',
   trainer: 'دوراته فقط: قائمة الطلاب وتحضير الحضور والغياب',
   ai_agent: 'حساب لوكيل ذكي يعمل من حاسوبك: يقرأ المالية ويُدخل قيودا كمسودات فقط باسم "ذكاء اصطناعي" بانتظار اعتماد المحاسب. بدون حذف أو إعدادات',
 };

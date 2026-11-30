@@ -178,6 +178,8 @@ export interface ReceiptData {
   /** المستحق والمتبقي بعد الدفعة (لسندات الدورات) */
   balance?: { due: number; paid: number; remaining: number };
   title?: string;
+  /** رمز مرجعي قصير للسند (للتحقق من وجوده في النظام) */
+  code?: string;
 }
 
 export async function exportReceipt(r: ReceiptData, settings: Settings) {
@@ -205,7 +207,8 @@ export async function exportReceipt(r: ReceiptData, settings: Settings) {
     .words{background:#e8f1fd;border-radius:6px;padding:2px 10px}
     .bal{display:flex;gap:28px;margin-top:10px;font-size:13px;color:#333}
     .sig{margin-top:auto;display:flex;justify-content:space-between;font-size:13px;color:#333;padding-top:16px}
-    .sig div{text-align:center;min-width:180px}.sig .l{border-top:1px solid #999;margin-top:28px;padding-top:4px}
+    .sig{align-items:flex-end}.sig .by{font-size:13px}
+    .sig .el{border:1px dashed #1a73e9;border-radius:8px;padding:6px 12px;color:#1559b8;font-size:12px;text-align:center;line-height:1.7;background:#f5f9ff}
     .ft{font-size:10px;color:#6b6f76;text-align:center;margin-top:8px}
   </style>
   <div class="hd"><img src="/logo.png"/><div><div class="n">${esc(settings.academyName)}</div><div class="e">${esc(settings.academyNameEn)}</div></div>
@@ -218,7 +221,7 @@ export async function exportReceipt(r: ReceiptData, settings: Settings) {
     وذلك مقابل: <b>${esc(r.purpose)}</b>${r.note ? `<br/>ملاحظة: ${esc(r.note)}` : ''}
   </div>
   ${bal}
-  <div class="sig"><div>المستلم<div class="l">${esc(r.by)}</div></div><div>الختم<div class="l">&nbsp;</div></div></div>
+  <div class="sig"><div class="by">حُرر بواسطة: <b>${esc(r.by)}</b></div><div class="el">سند إلكتروني صادر من نظام الأكاديمية، ولا يحتاج إلى ختم أو توقيع${r.code ? `<br/>رمز السند: <span dir="ltr">${esc(r.code)}</span>` : ''}</div></div>
   <div class="ft">${esc(settings.academyName)}${settings.phone ? ' · ' + esc(settings.phone) : ''}${settings.address ? ' · ' + esc(settings.address) : ''}</div>
   </div>`;
   document.body.appendChild(host);

@@ -4,7 +4,8 @@ import { saveSettings } from '../lib/api';
 import type { Currency, Settings } from '../lib/types';
 import { useFinAccounts } from '../lib/finHooks';
 import { cashAccountFor, cutoffOf } from '../lib/finance';
-import { fmtDate } from '../lib/format';
+import { DEFAULT_REMINDER, fmtDate } from '../lib/format';
+import { servicesOf } from '../lib/ops';
 import BackupPanel from './BackupPanel';
 import { Button, Card, Field, Input, PageHeader, Select, Textarea, errorText, toast } from '../ui';
 
@@ -13,11 +14,13 @@ export default function SettingsView() {
   const fin = useFinAccounts();
   const [f, setF] = useState<Settings>(current);
   const [methods, setMethods] = useState(current.paymentMethods.join('\n'));
+  const [services, setServices] = useState(servicesOf(current).map((x) => `${x.name} | ${x.account}`).join('\n'));
   const [busy, setBusy] = useState(false);
   const key = JSON.stringify(current);
   useEffect(() => {
     setF(current);
     setMethods(current.paymentMethods.join('\n'));
+    setServices(servicesOf(current).map((x) => `${x.name} | ${x.account}`).join('\n'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
@@ -27,6 +30,11 @@ export default function SettingsView() {
       await saveSettings({
         ...f,
         paymentMethods: methods.split('\n').map((m) => m.trim()).filter(Boolean),
+        services: services
+          .split('\n')
+          .map((l) => l.split('|').map((x) => x.trim()))
+          .filter(([n]) => n)
+          .map(([name, account]) => ({ name, account: /^\d+$/.test(account || '') ? account : '4210008' })),
       });
       toast('تم حفظ الإعدادات');
     } catch (e) {
@@ -61,6 +69,14 @@ export default function SettingsView() {
           </Field>
           <Field label="طرق الدفع" hint="كل طريقة في سطر" className="sm:col-span-2">
             <Textarea rows={5} value={methods} onChange={(e) => setMethods(e.target.value)} />
+          </Field>
+        </div>
+        <div className="mt-6 grid gap-4 border-t border-line pt-5">
+          <Field label="خدمات العملاء" hint="كل خدمة في سطر: اسم الخدمة | رقم حساب الإيراد (مثال: استشارة | 4210007)">
+            <Textarea rows={6} value={services} onChange={(e) => setServices(e.target.value)} />
+          </Field>
+          <Field label="رسالة تذكير السداد (واتساب)" hint="المتغيرات: {الاسم} {المبلغ} {المقابل}">
+            <Textarea rows={4} value={f.reminderText || DEFAULT_REMINDER} onChange={(e) => setF({ ...f, reminderText: e.target.value })} />
           </Field>
         </div>
         {fin.cash.length > 0 && (

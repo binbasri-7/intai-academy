@@ -4,7 +4,7 @@ import { useAuth } from '../lib/auth';
 import { useSettings } from '../lib/hooks';
 import { can } from '../lib/roles';
 import { deleteStudent } from '../lib/api';
-import { accountTotals, fmtDate, money, normalize } from '../lib/format';
+import { accountTotals, fmtDate, money, normalize, waLink } from '../lib/format';
 import { exportExcel, exportPdf, type Report } from '../lib/exporter';
 import type { Account, Enrollment, Student } from '../lib/types';
 import { Badge, Button, Card, Empty, Input, Modal, PageHeader, Table, Td, errorText, toast } from '../ui';
@@ -179,6 +179,11 @@ function StudentView({
       <div className="grid gap-6 sm:grid-cols-2">
         <div>
           {row('الجوال', s.phone)}
+          {(s.whatsapp || s.phone) && (
+            <a className="mb-2 inline-block text-sm font-bold text-emerald-700" target="_blank" rel="noreferrer" href={waLink(s.whatsapp || s.phone, '')}>
+              مراسلة على واتساب
+            </a>
+          )}
           {row('الواتساب', s.whatsapp)}
           {row('الجنس', s.gender)}
           {row('المدينة', s.city)}

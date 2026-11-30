@@ -81,3 +81,29 @@ export function normalize(s: string) {
     .replace(/[ً-ْ]/g, '')
     .trim();
 }
+
+/** تحويل رقم الجوال لصيغة دولية لواتساب (يمني 7xxxxxxxx، سعودي 05xxxxxxxx) */
+export function intlPhone(raw?: string) {
+  let p = (raw || '').replace(/[^\d+]/g, '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+  if (!p) return '';
+  if (p.startsWith('+')) return p.slice(1);
+  if (p.startsWith('00')) return p.slice(2);
+  if (/^7\d{8}$/.test(p)) return '967' + p;
+  if (/^05\d{8}$/.test(p)) return '966' + p.slice(1);
+  if (/^5\d{8}$/.test(p)) return '966' + p;
+  if (/^(967|966)\d+$/.test(p)) return p;
+  return p;
+}
+
+export const DEFAULT_REMINDER =
+  'السلام عليكم ورحمة الله {الاسم}،\nنود تذكيركم بأن عليكم مبلغ {المبلغ} لدى أكاديمية الذكاء الاصطناعي الدولية مقابل {المقابل}.\nنرجو التكرم بتسديده في أقرب وقت، ولكم جزيل الشكر.';
+
+export function reminderMessage(template: string | undefined, name: string, amount: string, reason: string) {
+  return (template || DEFAULT_REMINDER).replace(/\{الاسم\}/g, name).replace(/\{المبلغ\}/g, amount).replace(/\{المقابل\}/g, reason);
+}
+
+/** رابط واتساب مباشر لمحادثة خاصة برسالة جاهزة */
+export function waLink(phone: string | undefined, text: string) {
+  const p = intlPhone(phone);
+  return `https://wa.me/${p}?text=${encodeURIComponent(text)}`;
+}

@@ -13,9 +13,10 @@ import { AccountPicker, Amounts, CurrencySelect, FIRST_MONTH, MonthSelect, month
 import EntryForm from './EntryForm';
 import BankImport from './BankImport';
 import Migration from './Migration';
+import Debts from './Debts';
 import BackupPanel from '../BackupPanel';
 
-type Tab = 'summary' | 'entries' | 'statement' | 'chart' | 'import' | 'months' | 'migration';
+type Tab = 'summary' | 'entries' | 'debts' | 'statement' | 'chart' | 'import' | 'months' | 'migration';
 
 export default function Finance() {
   const { profile } = useAuth();
@@ -27,6 +28,7 @@ export default function Finance() {
   const tabs: { key: Tab; label: string }[] = [
     { key: 'summary', label: 'الملخص المالي' },
     { key: 'entries', label: `السندات والقيود${drafts.data.length ? ` (${drafts.data.length} مسودة)` : ''}` },
+    { key: 'debts', label: 'الديون' },
     { key: 'statement', label: 'كشف حساب' },
     { key: 'chart', label: 'دليل الحسابات' },
     { key: 'import', label: 'استيراد من Excel' },
@@ -61,6 +63,7 @@ export default function Finance() {
           <Tabs value={tab} onChange={setTab} items={tabs} />
           {tab === 'summary' && <Summary accounts={accounts} />}
           {tab === 'entries' && <Entries accounts={accounts} drafts={drafts.data} />}
+          {tab === 'debts' && <Debts accounts={accounts} />}
           {tab === 'statement' && <Statement accounts={accounts} />}
           {tab === 'chart' && <Chart accounts={accounts} />}
           {tab === 'import' && <BankImport accounts={accounts} />}

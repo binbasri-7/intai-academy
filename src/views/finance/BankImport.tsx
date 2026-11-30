@@ -5,6 +5,7 @@ import { useAuth } from '../../lib/auth';
 import { useSettings } from '../../lib/hooks';
 import { ACC, cutoffOf, hashKey, makeEntry, simpleLines } from '../../lib/finance';
 import { actor, reserveNumbers, writeEntries } from '../../lib/finApi';
+import { notify } from '../../lib/ops';
 import { CURRENCY_LABEL, fmtDate, num, toISO } from '../../lib/format';
 import type { FinCurrency, FinEntry } from '../../lib/types';
 import { Badge, Button, Card, Empty, Field, Table, Td, errorText, toast } from '../../ui';
@@ -15,15 +16,46 @@ import type { useFinAccounts } from '../../lib/finHooks';
 type Accs = ReturnType<typeof useFinAccounts>;
 
 /** أعمدة قالب الاستيراد الموحد */
-export const TEMPLATE_HEADERS = ['التاريخ', 'المرجع', 'البيان', 'سحب (مدين)', 'إيداع (دائن)', 'العملة', 'المصرف', 'الحساب المقابل', 'الشخص', 'ملاحظات'];
+export const TEMPLATE_HEADERS = ['التاريخ', 'المرجع', 'البيان', 'سحب (مدين)', 'إيداع (دائن)', 'الرصيد', 'العملة', 'المصرف', 'الحساب المقابل', 'الشخص', 'ملاحظات'];
 
-type Status = 'new' | 'exists' | 'match' | 'archive' | 'invalid';
+/** البرومت الذي يُعطى لأي ذكاء اصطناعي مع القالب وكشف الحساب */
+export function buildAIPrompt(accounts: { number: string; name: string }[]) {
+  const list = accounts.map((a) => `${a.number} = ${a.name}`).join('\n');
+  return `أنت محاسب مساعد لأكاديمية الذكاء الاصطناعي الدولية. مرفق لك:
+1) ملف Excel "قالب استيراد كشف الحساب".
+2) كشف حساب من مصرف المشقاص (PDF أو صورة). حساب الأكاديمية رقم 254304583. المصرف يصدر كشفا منفصلا لكل عملة (ريال يمني أو ريال سعودي).
+
+المطلوب: عبئ ورقة "الكشف" في القالب بكل عمليات كشف الحساب، سطر لكل عملية، بنفس ترتيب الكشف، ثم أعد لي ملف Excel بنفس الأعمدة تماما دون تغيير أسمائها:
+- التاريخ: بصيغة YYYY-MM-DD.
+- المرجع: رقم العملية كما في الكشف (مثل 8-176181100-7505511). مهم جدا لمنع التكرار.
+- البيان: وصف العملية كما في الكشف باختصار واضح (من حساب/إلى حساب والغرض).
+- سحب (مدين): المبلغ الصادر من الحساب. إيداع (دائن): المبلغ الوارد. لا تضع المبلغ في العمودين معا.
+- الرصيد: الرصيد بعد العملية كما في الكشف (للتحقق).
+- العملة: YER للكشف اليمني أو SAR للكشف السعودي (نفس العملة لكل الأسطر).
+- المصرف: المشقاص.
+- الحساب المقابل: رقم حساب واحد فقط من القائمة أدناه حسب طبيعة العملية. إذا لم تكن متأكدا اتركه فارغا ولا تخمن.
+- الشخص: اسم الطرف الآخر (المرسل في الإيداع، والمستفيد في السحب) دون "احمد علي محمد السقاف".
+- ملاحظات: أي توضيح يحتاجه المحاسب.
+
+قواعد التصنيف:
+- رسوم الدورات الحضورية 4210003، الدورات أونلاين 4210004، الدبلوم 4210006، اشتراكات قوقل/جيميناي/كانفا 4210005، الاستشارات 4210007، بيع المنتجات والكتب 4210009.
+- رواتب الموظفين 311001، نسبة المدرب 311016، الإيجار 312005، الإنترنت والهاتف 312004، القرطاسية والطباعة 312003، الضيافة 311008، الإعلانات 311015، مصاريف الأكاديمية العامة 311018، عمولات المصرف 312008.
+- أي تحويل بين حساب الأكاديمية والحساب الشخصي لأحمد علي السقاف أو مصاريف شخصية/عائلية: 2520006 (جاري الشريك).
+- بيع أو شراء عملة داخل المصرف (مصارفة): الحساب المقابل 12510003.
+- لا تحذف أي عملية ولا تدمج عمليتين. تأكد أن الرصيد يتسلسل صحيحا: الرصيد = الرصيد السابق + الإيداع - السحب.
+
+قائمة الحسابات المتاحة:
+${list}`;
+}
+
+type Status = 'new' | 'exists' | 'match' | 'archive' | 'invalid' | 'check';
 const STATUS_LABEL: Record<Status, string> = {
   new: 'جديد',
   exists: 'مستورد سابقا',
   match: 'مسجل مسبقا (دفعة/سند)',
   archive: 'ضمن فترة الأرشيف',
   invalid: 'غير صالح',
+  check: 'يحتاج مراجعة',
 };
 
 interface Row {
@@ -42,6 +74,7 @@ interface Row {
   status: Status;
   reason?: string;
   include: boolean;
+  balance?: number;
 }
 
 function parseCurrency(v: unknown): FinCurrency | null {
@@ -78,11 +111,10 @@ export async function downloadTemplate(accounts: Accs) {
   wb.Workbook = { Views: [{ RTL: true }] } as any;
   const ws = XLSX.utils.aoa_to_sheet([
     TEMPLATE_HEADERS,
-    ['2026-11-17', '8-12345678-1234567', 'تسديد رسوم دورة ... للطالب ...', '', 13500, 'YER', 'المشقاص', ACC.revInPerson, 'اسم الطالب', ''],
-    ['2026-11-18', '8-87654321-7654321', 'تجديد اشتراك النت', 7000, '', 'YER', 'المشقاص', '312004', 'مزود الإنترنت', ''],
-    ['2026-11-19', '', 'تحويل إلى الحساب الشخصي', 100, '', 'SAR', 'المشقاص', ACC.partnerAhmed, '', 'سحب شريك'],
+    ['2026-11-17', '8-12345678-1234567', 'تسديد رسوم دورة ... للطالب ...', '', 13500, 65310, 'YER', 'المشقاص', ACC.revInPerson, 'اسم الطالب', ''],
+    ['2026-11-18', '8-87654321-7654321', 'تجديد اشتراك النت', 7000, '', 58310, 'YER', 'المشقاص', '312004', 'مزود الإنترنت', ''],
   ]);
-  ws['!cols'] = [12, 22, 44, 12, 12, 8, 10, 14, 22, 20].map((wch) => ({ wch }));
+  ws['!cols'] = [12, 22, 44, 12, 12, 12, 8, 10, 14, 22, 20].map((wch) => ({ wch }));
   XLSX.utils.book_append_sheet(wb, ws, 'الكشف');
   const accs = XLSX.utils.aoa_to_sheet([
     ['رقم الحساب', 'اسم الحساب', 'النوع'],
@@ -93,6 +125,9 @@ export async function downloadTemplate(accounts: Accs) {
   const help = XLSX.utils.aoa_to_sheet([
     ['تعليمات تعبئة قالب استيراد كشف الحساب'],
     ['- كل سطر عملية واحدة من كشف المصرف. ضع المبلغ في عمود السحب (الصادر) أو الإيداع (الوارد) فقط.'],
+    ['- مصرف المشقاص يصدر كشفا لكل عملة: املأ ملفا لكل كشف، والعملة نفسها في كل أسطره.'],
+    ['- الرصيد: الرصيد بعد العملية كما في الكشف؛ يستخدمه النظام للتحقق من صحة النقل.'],
+    ['- احذف أسطر المثال قبل الاستيراد.'],
     ['- التاريخ بصيغة 2026-11-17. العملة: SAR أو YER أو USD (أو ر.س / ر.ي / $).'],
     ['- المصرف: المشقاص أو العمقي. يمكن ترك العمود فارغا واختيار المصرف من الشاشة.'],
     ['- المرجع: رقم العملية كما في كشف المصرف (يمنع تكرار الاستيراد).'],
@@ -111,6 +146,18 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
   const settings = useSettings();
   const cutoff = cutoffOf(settings);
   const [bank, setBank] = useState<string>(ACC.mashqas);
+  const [stmtCur, setStmtCur] = useState<FinCurrency>('YER');
+  const [showPrompt, setShowPrompt] = useState(false);
+  const prompt = useMemo(() => buildAIPrompt(accounts.leaves.filter((a) => a.active)), [accounts.leaves]);
+  const copyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      toast('تم نسخ البرومت');
+    } catch {
+      setShowPrompt(true);
+      toast('انسخ البرومت من المربع يدويا', true);
+    }
+  };
   const [rows, setRows] = useState<Row[] | null>(null);
   const [fileName, setFileName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -147,6 +194,7 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
         out: col('سحب', 'مدين'),
         in: col('إيداع', 'ايداع', 'دائن'),
         cur: col('العملة'),
+        bal: col('الرصيد'),
         bank: col('المصرف', 'البنك'),
         counter: col('الحساب المقابل', 'التصنيف'),
         person: col('الشخص'),
@@ -173,7 +221,7 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
         const date = parseDate(x[C.date]);
         const outAmt = C.out >= 0 ? toNum(x[C.out]) : 0;
         const inAmt = C.in >= 0 ? toNum(x[C.in]) : 0;
-        const currency = (C.cur >= 0 ? parseCurrency(x[C.cur]) : null) || 'YER';
+        const currency = (C.cur >= 0 ? parseCurrency(x[C.cur]) : null) || stmtCur;
         const b = resolveBank(C.bank >= 0 ? x[C.bank] : '');
         const counterRaw = C.counter >= 0 ? String(x[C.counter] ?? '').match(/^\s*(\d+)/)?.[1] || '' : '';
         const counter = counterRaw && accounts.map.get(counterRaw) && !accounts.map.get(counterRaw)!.group ? counterRaw : '';
@@ -200,8 +248,12 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
           counter,
           status: 'new',
           include: true,
+          balance: C.bal >= 0 && String(x[C.bal] ?? '').trim() !== '' ? toNum(x[C.bal]) * (String(x[C.bal]).trim().startsWith('-') ? -1 : 1) : undefined,
         };
-        if (!date || !amount || (inAmt > 0 && outAmt > 0)) {
+        if (ref === '8-12345678-1234567' || ref === '8-87654321-7654321') {
+          row.status = 'invalid';
+          row.reason = 'سطر مثال من القالب';
+        } else if (!date || !amount || (inAmt > 0 && outAmt > 0)) {
           row.status = 'invalid';
           row.reason = !date ? 'تاريخ غير مفهوم' : !amount ? 'لا يوجد مبلغ' : 'سحب وإيداع في نفس السطر';
         } else if (date <= cutoff) {
@@ -241,6 +293,20 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
           row.status = 'match';
           row.reason = `${e.person || e.notes || ''} (${fmtDate(e.date)}${e.number ? `، سند ${e.number}` : ''})`;
         });
+      // التحقق من تسلسل الرصيد (يكشف أخطاء نقل المبالغ من الكشف)
+      const lastBal: Partial<Record<string, number>> = {};
+      out.forEach((row) => {
+        if (row.status === 'invalid' || row.balance === undefined) return;
+        const k = `${row.bank}_${row.currency}`;
+        const prev = lastBal[k];
+        lastBal[k] = row.balance;
+        if (prev === undefined) return;
+        const expected = Math.round((prev + (row.dir === 'in' ? row.amount : -row.amount)) * 100) / 100;
+        if (Math.abs(expected - row.balance) > 0.01 && (row.status === 'new' || row.status === 'match')) {
+          row.status = 'check';
+          row.reason = `الرصيد في الملف ${num(row.balance)} والمتوقع ${num(expected)}: راجع المبلغ أو الاتجاه`;
+        }
+      });
       out.forEach((row) => (row.include = row.status === 'new'));
       setRows(out);
 
@@ -274,7 +340,9 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
       let pn = start?.payment || 0;
       const items = selected.map((r) => {
         const counter = r.counter || ACC.suspense;
-        const status: 'posted' | 'draft' = agent || !r.counter ? 'draft' : 'posted';
+        // المصارفة داخل المصرف تنتظر تأكيد الإدارة كذلك
+        const exchangeNeedsManager = counter === ACC.exchange && !['admin', 'deputy'].includes(profile!.role);
+        const status: 'posted' | 'draft' = agent || !r.counter || exchangeNeedsManager ? 'draft' : 'posted';
         return {
           id: r.id,
           data: makeEntry({
@@ -293,7 +361,15 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
         };
       });
       const res = await writeEntries(items, new Set(), (d, t) => setProgress(`${d} / ${t}`));
-      toast(`تم استيراد ${res.written} عملية${items.some((i) => i.data.status === 'draft') ? '، وبعضها مسودات بانتظار الاعتماد' : ''}`);
+      const drafts = items.filter((i) => i.data.status === 'draft').length;
+      toast(`تم استيراد ${res.written} عملية${drafts ? `، منها ${drafts} مسودة بانتظار الاعتماد` : ''}`);
+      await notify(
+        { id: profile!.id, name: profile!.name },
+        'finance',
+        `استيراد كشف مصرف: ${res.written} عملية`,
+        drafts ? `${drafts} مسودة بانتظار المراجعة والاعتماد` : 'كل العمليات معتمدة',
+        { link: 'finance' }
+      );
       setRows(null);
       setFileName('');
     } catch (e) {
@@ -309,9 +385,31 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
   return (
     <div className="space-y-4">
       <Card className="p-4">
-        <div className="grid gap-4 sm:grid-cols-3">
-          <Field label="المصرف الافتراضي" hint="يُستخدم إذا كان عمود المصرف فارغا">
+        <div className="mb-5 rounded-xl bg-brand-soft p-4">
+          <div className="font-extrabold text-brand-dark">الاستيراد بمساعدة الذكاء الاصطناعي (أي ذكاء اصطناعي)</div>
+          <ol className="mt-2 list-decimal space-y-1 pr-5 text-sm text-ink-2">
+            <li>نزّل قالب الاستيراد (Excel).</li>
+            <li>انسخ البرومت.</li>
+            <li>أعطِ الذكاء الاصطناعي: البرومت + القالب + كشف حساب المشقاص (كشف لكل عملة).</li>
+            <li>ارفع ملف Excel الذي يعيده هنا، وراجع المعاينة ثم استورد.</li>
+          </ol>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" onClick={() => downloadTemplate(accounts)}>1. تنزيل القالب</Button>
+            <Button size="sm" onClick={copyPrompt}>2. نسخ البرومت</Button>
+            <Button size="sm" variant="ghost" onClick={() => setShowPrompt((v) => !v)}>{showPrompt ? 'إخفاء البرومت' : 'عرض البرومت'}</Button>
+          </div>
+          {showPrompt && <textarea readOnly value={prompt} className="mt-3 h-64 w-full rounded-lg border border-line bg-white p-3 text-xs leading-6" />}
+        </div>
+        <div className="grid gap-4 sm:grid-cols-4">
+          <Field label="المصرف الافتراضي" hint="إذا كان عمود المصرف فارغا">
             <AccountPicker value={bank} onChange={setBank} accounts={banks} />
+          </Field>
+          <Field label="عملة الكشف" hint="إذا كان عمود العملة فارغا">
+            <select className="h-10 w-full rounded-lg border border-line bg-white px-3" value={stmtCur} onChange={(e) => setStmtCur(e.target.value as FinCurrency)}>
+              <option value="YER">ريال يمني</option>
+              <option value="SAR">ريال سعودي</option>
+              <option value="USD">دولار</option>
+            </select>
           </Field>
           <Field label="ملف Excel" hint="بصيغة قالب الاستيراد الموحد">
             <input
@@ -376,7 +474,7 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
                     />
                   </Td>
                   <Td className="text-sm">
-                    <Badge tone={r.status === 'new' ? 'green' : r.status === 'invalid' ? 'red' : r.status === 'match' ? 'amber' : 'gray'}>
+                    <Badge tone={r.status === 'new' ? 'green' : r.status === 'invalid' || r.status === 'check' ? 'red' : r.status === 'match' ? 'amber' : 'gray'}>
                       {STATUS_LABEL[r.status]}
                     </Badge>
                     {r.reason && <div className="mt-1 max-w-[12rem] text-xs text-muted">{r.reason}</div>}

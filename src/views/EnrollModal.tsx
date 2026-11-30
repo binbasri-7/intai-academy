@@ -3,6 +3,7 @@ import { useAuth } from '../lib/auth';
 import { useCollection } from '../lib/store';
 import { useSettings } from '../lib/hooks';
 import { enrollStudent } from '../lib/api';
+import { notify } from '../lib/ops';
 import { CURRENCY_NAME, normalize, num, today } from '../lib/format';
 import type { Course, Currency, Student } from '../lib/types';
 import { Button, Field, Input, Modal, Select, cx, errorText, toast } from '../ui';
@@ -53,6 +54,14 @@ export default function EnrollModal({ course, enrolledIds, onClose }: { course: 
         settings
       );
       toast(`تم تسجيل ${picked.name} في الدورة`);
+      notify({ id: profile!.id, name: profile!.name }, 'enrollments', `تسجيل جديد في ${course.name}`, picked.name, {
+        link: `courses/${course.id}`,
+        users: course.trainerId ? [course.trainerId] : [],
+      });
+      if (Number(paid) > 0)
+        notify({ id: profile!.id, name: profile!.name }, 'payments', `دفعة جديدة: ${num(Number(paid))} ${currency === 'SAR' ? 'ر.س' : 'ر.ي'}`, `${picked.name} - ${course.name} (${method})`, {
+          link: `courses/${course.id}`,
+        });
       onClose();
     } catch (e) {
       toast(errorText(e), true);

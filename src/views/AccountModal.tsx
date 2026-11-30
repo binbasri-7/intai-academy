@@ -3,7 +3,8 @@ import { useAuth } from '../lib/auth';
 import { useSettings } from '../lib/hooks';
 import { can } from '../lib/roles';
 import { addCoursePayment, removeCoursePayment, saveFees } from '../lib/api';
-import { CURRENCY_NAME, accountTotals, fmtDate, money, num, today } from '../lib/format';
+import { CURRENCY_LABEL, CURRENCY_NAME, accountTotals, fmtDate, money, num, today } from '../lib/format';
+import { notify } from '../lib/ops';
 import { amountInWords, cutoffOf } from '../lib/finance';
 import { exportReceipt } from '../lib/exporter';
 import type { Account, Course, Currency, Enrollment, Payment } from '../lib/types';
@@ -80,6 +81,10 @@ export default function AccountModal({
         settings
       );
     }, 'تم تسجيل الدفعة');
+    if (ok)
+      notify({ id: profile!.id, name: profile!.name }, 'payments', `دفعة جديدة: ${num(Number(amount))} ${CURRENCY_LABEL[currency]}`, `${enrollment.studentName} - ${course.name} (${method})`, {
+        link: `courses/${course.id}`,
+      });
     if (ok) {
       setAmount(0);
       setNote('');
@@ -111,6 +116,7 @@ export default function AccountModal({
           by: p.by,
           note: p.note,
           balance: { due, paid, remaining: due - paid },
+          code: p.entryId || p.id,
         },
         settings
       );

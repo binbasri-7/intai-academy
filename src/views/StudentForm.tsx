@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { saveStudent } from '../lib/api';
+import { useCollection } from '../lib/store';
+import { normalize } from '../lib/format';
 import { useAuth } from '../lib/auth';
 import type { Student } from '../lib/types';
 import { Button, Field, Input, Modal, Select, Textarea, errorText, toast } from '../ui';
@@ -18,6 +20,13 @@ export default function StudentForm({
     student || { name: '', phone: '', whatsapp: '', gender: '', city: '', idNumber: '', qualification: '', notes: '' }
   );
   const [busy, setBusy] = useState(false);
+  const all = useCollection<Student>('students');
+  // تنبيه عند وجود طالب بنفس الاسم أو الجوال (منع التكرار)
+  const dup = all.data.find(
+    (x) =>
+      x.id !== student?.id &&
+      ((f.name && f.name.trim().length > 3 && normalize(x.name) === normalize(f.name)) || (f.phone && f.phone.trim().length > 6 && x.phone === f.phone.trim()))
+  );
   const set = (k: keyof Student) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
 
   const submit = async () => {
@@ -50,6 +59,11 @@ export default function StudentForm({
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="الاسم الكامل" className="sm:col-span-2">
           <Input value={f.name || ''} onChange={set('name')} autoFocus />
+          {dup && (
+            <span className="mt-1 block text-xs font-bold text-amber-700">
+              تنبيه: يوجد طالب مسجل بنفس {normalize(dup.name) === normalize(f.name || '') ? 'الاسم' : 'رقم الجوال'}: {dup.name} ({dup.phone})
+            </span>
+          )}
         </Field>
         <Field label="رقم الجوال">
           <Input className="ltr" inputMode="tel" value={f.phone || ''} onChange={set('phone')} />

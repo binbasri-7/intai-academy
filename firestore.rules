@@ -1,8 +1,10 @@
 rules_version = '2';
 
 // قواعد حماية قاعدة بيانات نظام أكاديمية الذكاء الاصطناعي الدولية
-// الأدوار: admin (الإدارة) - deputy (نائب المدير) - registrar (مسؤول التسجيل)
-//          secretary (السكرتير) - trainer (المدرب)
+// الأدوار: admin (الإدارة) - deputy (نائب المدير) - accountant (المحاسب)
+//          registrar (مسؤول التسجيل) - secretary (السكرتير) - trainer (المدرب)
+//          ai_agent (حساب الوكيل الذكي: مسودات مالية فقط)
+// يجب أن تبقى مطابقة لـ src/lib/roles.ts
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -14,13 +16,28 @@ service cloud.firestore {
     }
     function hasRole(roles) { return active() && me().role in roles; }
 
-    function isAdmin()    { return hasRole(['admin']); }
-    function isManager()  { return hasRole(['admin', 'deputy']); }
-    function canCourses() { return hasRole(['admin', 'deputy', 'registrar']); }
-    function isStaff()    { return hasRole(['admin', 'deputy', 'registrar', 'secretary']); }
-    function isTrainer()  { return hasRole(['trainer']); }
+    function isAdmin()      { return hasRole(['admin']); }
+    function isManager()    { return hasRole(['admin', 'deputy']); }
+    function canCourses()   { return hasRole(['admin', 'deputy', 'registrar']); }
+    function isStaff()      { return hasRole(['admin', 'deputy', 'registrar', 'secretary']); }
+    function isTrainer()    { return hasRole(['trainer']); }
+    // قراءة البيانات للمطابقة (المحاسب والوكيل: قراءة فقط)
+    function canView()      { return hasRole(['admin', 'deputy', 'registrar', 'secretary', 'accountant', 'ai_agent']); }
+    // رسوم الطلاب وتسجيل الدفعات
+    function canFees()      { return hasRole(['admin', 'deputy', 'registrar', 'secretary', 'accountant']); }
+    // قسم المالية
+    function canFinRead()   { return hasRole(['admin', 'deputy', 'accountant', 'ai_agent']); }
+    function canFinWrite()  { return hasRole(['admin', 'deputy', 'accountant']); }
+    function isAgent()      { return hasRole(['ai_agent']); }
+
     function onlyChanges(keys) {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    // الشهر المقفل لا يقبل أي إضافة أو تعديل أو حذف
+    function monthLocked(m) {
+      return exists(/databases/$(database)/documents/fin_months/$(m))
+        && get(/databases/$(database)/documents/fin_months/$(m)).data.locked == true;
     }
 
     // كل ما لم يذكر ممنوع
@@ -56,26 +73,29 @@ service cloud.firestore {
     }
 
     match /students/{id} {
-      allow read, create, update: if isStaff();
+      allow read: if canView();
+      allow create, update: if isStaff();
       allow delete: if isManager();
     }
 
     match /courses/{id} {
-      allow read: if isStaff() || (isTrainer() && resource.data.trainerId == request.auth.uid);
+      allow read: if canView() || (isTrainer() && resource.data.trainerId == request.auth.uid);
       allow create, update: if canCourses();
       allow delete: if isManager();
     }
 
     // تسجيل الطالب في دورة (بدون أي بيانات مالية - يراه المدرب)
     match /enrollments/{id} {
-      allow read: if isStaff() || (isTrainer() && resource.data.trainerId == request.auth.uid);
+      allow read: if canView() || (isTrainer() && resource.data.trainerId == request.auth.uid);
       allow create, update: if isStaff();
       allow delete: if canCourses();
     }
 
-    // الحساب المالي للتسجيل (لا يراه المدرب)
+    // الحساب المالي للتسجيل (لا يراه المدرب). المحاسب يسجل الدفعات ولا يحذف
     match /accounts/{id} {
-      allow read, create, update: if isStaff();
+      allow read: if canFees() || isAgent();
+      allow create: if isStaff();
+      allow update: if canFees();
       allow delete: if canCourses();
     }
 
@@ -89,15 +109,72 @@ service cloud.firestore {
     }
 
     match /products/{id} {
-      allow read: if isStaff();
+      allow read: if canView();
       allow create: if canCourses();
       allow update: if canCourses() || (isStaff() && onlyChanges(['stock', 'updatedAt']));
       allow delete: if isManager();
     }
 
     match /sales/{id} {
-      allow read, create, update: if isStaff();
+      allow read: if canView();
+      allow create, update: if isStaff();
       allow delete: if isManager();
+    }
+
+    /* ======================= المالية ======================= */
+
+    // عدادات أرقام السندات. الموظفون يزيدون عداد سندات القبض بواحد فقط
+    match /counters/{id} {
+      allow read: if canFees() || canFinRead();
+      allow create: if canFinWrite();
+      allow update: if canFinWrite()
+        || (canFees() && id == 'fin'
+            && onlyChanges(['receipt'])
+            && request.resource.data.receipt == resource.data.receipt + 1);
+    }
+
+    match /fin_accounts/{id} {
+      allow read: if canFinRead();
+      allow create, update: if canFinWrite();
+      allow delete: if isManager();
+    }
+
+    match /fin_months/{m} {
+      allow read: if canFinRead();
+      // المحاسب يقفل فقط، وفتح الشهر للإدارة ونائب المدير
+      allow create, update: if isManager()
+        || (hasRole(['accountant']) && request.resource.data.locked == true);
+      allow delete: if isManager();
+    }
+
+    match /fin_entries/{id} {
+      allow read: if canFinRead();
+
+      allow create: if !monthLocked(request.resource.data.month) && (
+        canFinWrite()
+        // الوكيل الذكي: مسودات فقط وباسم "ذكاء اصطناعي"
+        || (isAgent()
+            && request.resource.data.status == 'draft'
+            && request.resource.data.by == 'ذكاء اصطناعي'
+            && request.resource.data.source in ['manual', 'bank'])
+        // سندات القبض المرتبطة بدفعات الدورات والمبيعات (ينشئها الموظفون دون قراءة المالية)
+        || (canFees()
+            && request.resource.data.source in ['course', 'sale']
+            && request.resource.data.type == 'receipt'
+            && request.resource.data.status == 'posted')
+      );
+
+      allow update: if !monthLocked(resource.data.month)
+        && !monthLocked(request.resource.data.month) && (
+          canFinWrite()
+          || (isAgent()
+              && resource.data.status == 'draft'
+              && resource.data.by == 'ذكاء اصطناعي'
+              && request.resource.data.status == 'draft'
+              && request.resource.data.by == 'ذكاء اصطناعي')
+        );
+
+      allow delete: if isManager() && !monthLocked(resource.data.month);
     }
   }
 }

@@ -3,7 +3,9 @@ import { useAuth } from '../lib/auth';
 import { useCollection } from '../lib/store';
 import { useSettings } from '../lib/hooks';
 import { can } from '../lib/roles';
-import { addSale, deleteProduct, deleteSale, saveProduct, updateSalePaid } from '../lib/api';
+import { addSale, addSaleReceipt, deleteProduct, deleteSale, saveProduct } from '../lib/api';
+import { amountInWords } from '../lib/finance';
+import { exportReceipt } from '../lib/exporter';
 import { CURRENCY_LABEL, CURRENCY_NAME, fmtDate, money, today } from '../lib/format';
 import { exportExcel, exportPdf, type Report } from '../lib/exporter';
 import type { Currency, Product, Sale, Student } from '../lib/types';
@@ -75,7 +77,7 @@ export default function Products() {
                   <Td>{money(p.priceYER, 'YER')}</Td>
                   <Td>{p.stock > 0 ? p.stock : <Badge tone="red">نفد</Badge>}</Td>
                   <Td className="whitespace-nowrap text-left">
-                    <Button size="sm" variant="ghost" onClick={() => setSell(p)} disabled={p.stock <= 0}>بيع</Button>
+                    {can.staff(role) && <Button size="sm" variant="ghost" onClick={() => setSell(p)} disabled={p.stock <= 0}>بيع</Button>}
                     {can.editProducts(role) && <Button size="sm" variant="ghost" onClick={() => setForm(p)}>تعديل</Button>}
                   </Td>
                 </tr>
@@ -90,7 +92,7 @@ export default function Products() {
           ) : (
             <Table head={['المنتج', 'المشتري', 'الكمية', 'الإجمالي', 'المتبقي', 'التاريخ', '']}>
               {salesList.map((s) => (
-                <SaleRow key={s.id} s={s} canDelete={can.deleteRecords(role)} />
+                <SaleRow key={s.id} s={s} canDelete={can.deleteRecords(role)} canSell={can.staff(role)} />
               ))}
             </Table>
           )}
@@ -102,12 +104,37 @@ export default function Products() {
   );
 }
 
-function SaleRow({ s, canDelete }: { s: Sale; canDelete: boolean }) {
+function SaleRow({ s, canDelete, canSell }: { s: Sale; canDelete: boolean; canSell: boolean }) {
+  const { profile } = useAuth();
+  const settings = useSettings();
   const rem = s.total - s.paid;
   const settle = async () => {
     try {
-      await updateSalePaid(s.id, s.total);
+      await addSaleReceipt(s.id, rem, s.method, today(), profile?.name || '', settings);
       toast('تم تسديد المبلغ');
+    } catch (e) {
+      toast(errorText(e), true);
+    }
+  };
+  const receipt = async () => {
+    const list = s.receipts || [];
+    const r = list[list.length - 1];
+    try {
+      await exportReceipt(
+        {
+          no: r?.no || undefined,
+          date: r?.date || s.date,
+          from: s.buyer,
+          amount: r ? r.amount : s.paid,
+          currency: s.currency,
+          amountWords: amountInWords(r ? r.amount : s.paid, s.currency),
+          purpose: `شراء ${s.productName} (الكمية ${s.qty})`,
+          method: r?.method || s.method,
+          by: s.by,
+          balance: { due: s.total, paid: s.paid, remaining: s.total - s.paid },
+        },
+        settings
+      );
     } catch (e) {
       toast(errorText(e), true);
     }
@@ -130,7 +157,8 @@ function SaleRow({ s, canDelete }: { s: Sale; canDelete: boolean }) {
       <Td className="whitespace-nowrap">{rem > 0 ? <span className="font-bold text-amber-700">{money(rem, s.currency)}</span> : <Badge tone="green">مسدد</Badge>}</Td>
       <Td className="whitespace-nowrap">{fmtDate(s.date)}</Td>
       <Td className="whitespace-nowrap text-left">
-        {rem > 0 && <Button size="sm" variant="ghost" onClick={settle}>تسديد</Button>}
+        {s.paid > 0 && <Button size="sm" variant="ghost" onClick={receipt}>سند قبض</Button>}
+        {rem > 0 && canSell && <Button size="sm" variant="ghost" onClick={settle}>تسديد</Button>}
         {canDelete && <Button size="sm" variant="ghost" className="!text-red-600" onClick={remove}>حذف</Button>}
       </Td>
     </tr>
@@ -234,7 +262,7 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
         method,
         date: today(),
         by: profile?.name || '',
-      });
+      }, settings);
       toast('تم تسجيل البيع');
       onClose();
     } catch (e) {

@@ -5,7 +5,7 @@ import { ROLE_LABELS, ROLE_DESCRIPTIONS } from '../lib/roles';
 import { Button, Card, Field, Input, PageHeader, errorText, toast } from '../ui';
 
 export default function AccountView() {
-  const { user, profile, logout } = useAuth();
+  const { user, profile } = useAuth();
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [busy, setBusy] = useState(false);
@@ -37,7 +37,7 @@ export default function AccountView() {
           <div className="ltr mt-1 text-right text-muted">{profile.username}</div>
           <div className="mt-4 text-sm font-bold">{ROLE_LABELS[profile.role]}</div>
           <div className="text-sm text-muted">{ROLE_DESCRIPTIONS[profile.role]}</div>
-          <Button variant="outline" className="mt-5" onClick={logout}>تسجيل الخروج</Button>
+          <Button variant="outline" className="mt-5" onClick={() => window.dispatchEvent(new Event('intai:logout'))}>تسجيل الخروج</Button>
         </Card>
         <Card className="space-y-4 p-5">
           <div className="font-extrabold">تغيير كلمة المرور</div>

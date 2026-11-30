@@ -10,6 +10,8 @@ import {
   where,
   writeBatch,
   increment,
+  getDoc,
+  runTransaction,
 } from 'firebase/firestore';
 import { createUserWithEmailAndPassword, signOut, getAuth } from 'firebase/auth';
 import { db, secondaryApp, usernameToEmail } from './firebase';
@@ -28,6 +30,8 @@ import type {
   UserProfile,
 } from './types';
 import { nowISO } from './format';
+import { ACC, cashAccountFor, cutoffOf, makeEntry, revenueAccountFor, simpleLines } from './finance';
+import { markDirty } from './session';
 
 const clean = <T extends object>(o: T) =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
@@ -83,13 +87,18 @@ export async function deleteCourse(id: string) {
     getDocs(query(collection(db, 'attendance'), where('courseId', '==', id))),
   ]);
   const b = writeBatch(db);
-  enr.docs.forEach((d) => {
+  for (const d of enr.docs) {
+    const acc = await getDoc(doc(db, 'accounts', d.id));
+    for (const p of (acc.data()?.payments || []) as Payment[]) {
+      if (p.entryId && (await getDoc(doc(db, 'fin_entries', p.entryId))).exists()) b.delete(doc(db, 'fin_entries', p.entryId));
+    }
     b.delete(d.ref);
     b.delete(doc(db, 'accounts', d.id));
-  });
+  }
   att.docs.forEach((d) => b.delete(d.ref));
   b.delete(doc(db, 'courses', id));
   await b.commit();
+  markDirty();
 }
 
 /* ---------- التسجيل والحسابات ---------- */
@@ -97,7 +106,8 @@ export async function enrollStudent(
   course: Course,
   student: Student,
   acc: { currency: Currency; price: number; discount: number; firstPayment?: Payment },
-  by: string
+  by: string,
+  settings?: Settings
 ) {
   const existing = await getDocs(
     query(collection(db, 'enrollments'), where('courseId', '==', course.id), where('studentId', '==', student.id))
@@ -122,23 +132,188 @@ export async function enrollStudent(
     currency: acc.currency,
     price: acc.price,
     discount: acc.discount,
-    payments: acc.firstPayment && acc.firstPayment.amount > 0 ? [acc.firstPayment] : [],
+    payments: [],
     updatedAt: nowISO(),
   };
   b.set(doc(db, 'accounts', ref.id), account);
   await b.commit();
+  markDirty();
+  if (acc.firstPayment && acc.firstPayment.amount > 0 && settings) {
+    await addCoursePayment(ref.id, { ...enrollment, id: ref.id }, course, acc.firstPayment, settings);
+  }
 }
 
 export async function removeEnrollment(id: string) {
+  const acc = await getDoc(doc(db, 'accounts', id));
+  const pays = ((acc.data()?.payments || []) as Payment[]).filter((p) => p.entryId);
+  if (pays.length) throw new Error('للطالب دفعات مرتبطة بسندات قبض في المالية. تحذف الدفعات أولا (الإدارة أو نائب المدير).');
   const b = writeBatch(db);
   b.delete(doc(db, 'enrollments', id));
   b.delete(doc(db, 'accounts', id));
   await b.commit();
+  markDirty();
 }
 
-export async function saveAccount(a: Account) {
-  const { id, ...data } = a;
-  await setDoc(doc(db, 'accounts', id), { ...data, updatedAt: nowISO() });
+/** حفظ الرسوم (العملة/السعر/الخصم) دون المساس بالدفعات */
+export async function saveFees(id: string, fees: { currency: Currency; price: number; discount: number }, base: Omit<Account, 'id'>) {
+  await setDoc(doc(db, 'accounts', id), { ...base, ...fees, updatedAt: nowISO() });
+  markDirty();
+}
+
+const newId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+
+/**
+ * تسجيل دفعة طالب. إذا كان ربط المالية مفعلا وتاريخ الدفعة بعد تاريخ الأرشيف،
+ * يُنشأ في نفس العملية سند قبض برقم متسلسل (لا يمكن أن يتكرر لأن معرفه ثابت).
+ */
+export async function addCoursePayment(
+  accountId: string,
+  enrollment: Enrollment,
+  course: Pick<Course, 'id' | 'name' | 'mode' | 'revenueAccount'>,
+  payment: Payment,
+  settings: Settings
+): Promise<Payment> {
+  const pid = payment.id || newId();
+  const linked = !!settings.financeEnabled && payment.date > cutoffOf(settings);
+  const result = await runTransaction(db, async (tx) => {
+    const accRef = doc(db, 'accounts', accountId);
+    const cRef = doc(db, 'counters', 'fin');
+    const [accSnap, cSnap] = await Promise.all([tx.get(accRef), tx.get(cRef)]);
+    if (!accSnap.exists()) throw new Error('الحساب غير موجود');
+    const acc = accSnap.data() as Account;
+    const p: Payment = { ...payment, id: pid };
+    if (cSnap.exists()) {
+      p.receiptNo = cSnap.data().receipt;
+      tx.update(cRef, { receipt: p.receiptNo! + 1 });
+    }
+    if (linked) {
+      const entryId = `pay_${accountId}_${pid}`;
+      p.entryId = entryId;
+      const cash = cashAccountFor(p.method, settings);
+      tx.set(
+        doc(db, 'fin_entries', entryId),
+        makeEntry({
+          type: 'receipt',
+          number: p.receiptNo,
+          date: p.date,
+          lines: simpleLines('in', cash, revenueAccountFor(course), p.amount, acc.currency),
+          cashAccount: cash,
+          person: enrollment.studentName,
+          notes: `رسوم ${course.name}${p.note ? ' - ' + p.note : ''}`,
+          ref: p.note,
+          source: 'course',
+          status: 'posted',
+          by: p.by,
+          links: { courseId: course.id, studentId: enrollment.studentId, enrollmentId: accountId, paymentId: pid },
+        })
+      );
+    }
+    tx.update(accRef, { payments: [...(acc.payments || []), p], updatedAt: nowISO() });
+    return p;
+  });
+  markDirty();
+  return result;
+}
+
+/**
+ * ربط دفعة مسجلة سابقا (قبل تفعيل المالية) بسند قبض. آمن للتكرار:
+ * إذا كانت مرتبطة أصلا لا يحدث شيء.
+ */
+export async function linkExistingPayment(
+  accountId: string,
+  index: number,
+  enrollment: Pick<Enrollment, 'studentName' | 'studentId'>,
+  course: Pick<Course, 'id' | 'name' | 'mode' | 'revenueAccount'>,
+  settings: Settings
+) {
+  return runTransaction(db, async (tx) => {
+    const accRef = doc(db, 'accounts', accountId);
+    const cRef = doc(db, 'counters', 'fin');
+    const [accSnap, cSnap] = await Promise.all([tx.get(accRef), tx.get(cRef)]);
+    const acc = accSnap.data() as Account;
+    const payments = [...acc.payments];
+    const p = { ...payments[index] };
+    if (!p || p.entryId || p.date <= cutoffOf(settings)) return false;
+    p.id = p.id || newId();
+    if (!p.receiptNo && cSnap.exists()) {
+      p.receiptNo = cSnap.data().receipt;
+      tx.update(cRef, { receipt: p.receiptNo! + 1 });
+    }
+    const entryId = `pay_${accountId}_${p.id}`;
+    const eRef = doc(db, 'fin_entries', entryId);
+    const cash = cashAccountFor(p.method, settings);
+    tx.set(
+      eRef,
+      makeEntry({
+        type: 'receipt',
+        number: p.receiptNo,
+        date: p.date,
+        lines: simpleLines('in', cash, revenueAccountFor(course), p.amount, acc.currency),
+        cashAccount: cash,
+        person: enrollment.studentName,
+        notes: `رسوم ${course.name}${p.note ? ' - ' + p.note : ''}`,
+        ref: p.note,
+        source: 'course',
+        status: 'posted',
+        by: p.by,
+        links: { courseId: course.id, studentId: enrollment.studentId, enrollmentId: accountId, paymentId: p.id },
+      })
+    );
+    p.entryId = entryId;
+    payments[index] = p;
+    tx.update(accRef, { payments, updatedAt: nowISO() });
+    return true;
+  });
+}
+
+/** ربط المبلغ المدفوع في بيعة قديمة بسند قبض (آمن للتكرار) */
+export async function linkExistingSale(saleId: string, settings: Settings) {
+  return runTransaction(db, async (tx) => {
+    const sRef = doc(db, 'sales', saleId);
+    const cRef = doc(db, 'counters', 'fin');
+    const [sSnap, cSnap] = await Promise.all([tx.get(sRef), tx.get(cRef)]);
+    const sale = { id: saleId, ...sSnap.data() } as Sale;
+    if (!sale.paid || (sale.receipts && sale.receipts.length) || sale.date <= cutoffOf(settings)) return false;
+    const no = cSnap.exists() ? (cSnap.data().receipt as number) : 0;
+    if (cSnap.exists()) tx.update(cRef, { receipt: no + 1 });
+    const entryId = `sale_${saleId}_1`;
+    const cash = cashAccountFor(sale.method, settings);
+    tx.set(
+      doc(db, 'fin_entries', entryId),
+      makeEntry({
+        type: 'receipt',
+        number: no || undefined,
+        date: sale.date,
+        lines: simpleLines('in', cash, ACC.revProducts, sale.paid, sale.currency),
+        cashAccount: cash,
+        person: sale.buyer,
+        notes: `بيع ${sale.productName} (${sale.qty})`,
+        source: 'sale',
+        status: 'posted',
+        by: sale.by,
+        links: { saleId },
+      })
+    );
+    tx.update(sRef, { receipts: [{ no, amount: sale.paid, date: sale.date, method: sale.method, entryId }] });
+    return true;
+  });
+}
+
+/** حذف دفعة (الإدارة ونائب المدير) مع سند القبض المرتبط بها */
+export async function removeCoursePayment(accountId: string, index: number) {
+  await runTransaction(db, async (tx) => {
+    const accRef = doc(db, 'accounts', accountId);
+    const accSnap = await tx.get(accRef);
+    const acc = accSnap.data() as Account;
+    const p = acc.payments[index];
+    if (p?.entryId) {
+      const eRef = doc(db, 'fin_entries', p.entryId);
+      const e = await tx.get(eRef);
+      if (e.exists()) tx.delete(eRef);
+    }
+    tx.update(accRef, { payments: acc.payments.filter((_, i) => i !== index), updatedAt: nowISO() });
+  });
+  markDirty();
 }
 
 /* ---------- الحضور ---------- */
@@ -174,22 +349,64 @@ export async function saveProduct(p: Omit<Product, 'id' | 'createdAt'> & { id?: 
 
 export const deleteProduct = (id: string) => deleteDoc(doc(db, 'products', id));
 
-export async function addSale(s: Omit<Sale, 'id' | 'createdAt'>) {
+export async function addSale(s: Omit<Sale, 'id' | 'createdAt' | 'receipts'>, settings: Settings) {
+  const ref = doc(collection(db, 'sales'));
   const b = writeBatch(db);
-  b.set(doc(collection(db, 'sales')), { ...s, createdAt: nowISO() });
+  b.set(ref, { ...s, paid: 0, receipts: [], createdAt: nowISO() });
   b.update(doc(db, 'products', s.productId), { stock: increment(-s.qty), updatedAt: nowISO() });
   await b.commit();
+  markDirty();
+  if (s.paid > 0) await addSaleReceipt(ref.id, s.paid, s.method, s.date, s.by, settings);
 }
 
-export async function updateSalePaid(id: string, paid: number) {
-  await updateDoc(doc(db, 'sales', id), { paid });
+/** تسجيل مبلغ مقبوض من بيعة (عند البيع أو التسديد لاحقا) مع سند قبض */
+export async function addSaleReceipt(saleId: string, amount: number, method: string, date: string, by: string, settings: Settings) {
+  const linked = !!settings.financeEnabled && date > cutoffOf(settings);
+  await runTransaction(db, async (tx) => {
+    const sRef = doc(db, 'sales', saleId);
+    const cRef = doc(db, 'counters', 'fin');
+    const [sSnap, cSnap] = await Promise.all([tx.get(sRef), tx.get(cRef)]);
+    const sale = { id: saleId, ...sSnap.data() } as Sale;
+    const receipts = sale.receipts || [];
+    const no = cSnap.exists() ? (cSnap.data().receipt as number) : 0;
+    if (cSnap.exists()) tx.update(cRef, { receipt: no + 1 });
+    const entryId = linked ? `sale_${saleId}_${receipts.length + 1}` : '';
+    if (linked) {
+      const cash = cashAccountFor(method, settings);
+      tx.set(
+        doc(db, 'fin_entries', entryId),
+        makeEntry({
+          type: 'receipt',
+          number: no || undefined,
+          date,
+          lines: simpleLines('in', cash, ACC.revProducts, amount, sale.currency),
+          cashAccount: cash,
+          person: sale.buyer,
+          notes: `بيع ${sale.productName} (${sale.qty})`,
+          source: 'sale',
+          status: 'posted',
+          by,
+          links: { saleId },
+        })
+      );
+    }
+    tx.update(sRef, {
+      paid: (sale.paid || 0) + amount,
+      receipts: [...receipts, { no, amount, date, method, entryId }],
+    });
+  });
+  markDirty();
 }
 
 export async function deleteSale(s: Sale) {
   const b = writeBatch(db);
+  for (const r of s.receipts || []) {
+    if (r.entryId && (await getDoc(doc(db, 'fin_entries', r.entryId))).exists()) b.delete(doc(db, 'fin_entries', r.entryId));
+  }
   b.delete(doc(db, 'sales', s.id));
   b.update(doc(db, 'products', s.productId), { stock: increment(s.qty), updatedAt: nowISO() });
   await b.commit();
+  markDirty();
 }
 
 /* ---------- المستخدمون ---------- */
@@ -217,8 +434,11 @@ export const DEFAULT_SETTINGS: Settings = {
   academyNameEn: 'International AI Academy',
   phone: '',
   address: '',
-  paymentMethods: ['نقدا', 'تحويل بنكي', 'الكريمي', 'أونلاين'],
+  paymentMethods: ['نقدا', 'مصرف المشقاص', 'تحويل بنكي', 'الكريمي', 'أونلاين'],
   defaultCurrency: 'SAR',
 };
 
-export const saveSettings = (s: Settings) => setDoc(doc(db, 'settings', 'main'), s);
+export const saveSettings = async (s: Settings) => {
+  await setDoc(doc(db, 'settings', 'main'), JSON.parse(JSON.stringify(s)));
+  markDirty();
+};

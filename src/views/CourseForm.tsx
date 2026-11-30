@@ -115,6 +115,14 @@ export default function CourseForm({ course, onClose, onSaved }: { course?: Cour
             <option>أونلاين</option>
           </Select>
         </Field>
+        <Field label="حساب الإيراد في المالية">
+          <Select value={f.revenueAccount || ''} onChange={(e) => setF({ ...f, revenueAccount: e.target.value })}>
+            <option value="">تلقائي حسب النوع (حضوري/أونلاين)</option>
+            <option value="4210003">ايرادات الدورات الحضورية</option>
+            <option value="4210004">ايرادات الدورات أونلاين</option>
+            <option value="4210006">ايراد منهج الدبلوم</option>
+          </Select>
+        </Field>
         <Field label={f.mode === 'أونلاين' ? 'رابط القاعة' : 'المكان / القاعة'}>
           <Input value={f.location} onChange={(e) => setF({ ...f, location: e.target.value })} />
         </Field>

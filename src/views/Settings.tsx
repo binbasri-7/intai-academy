@@ -2,10 +2,15 @@ import { useEffect, useState } from 'react';
 import { useSettings } from '../lib/hooks';
 import { saveSettings } from '../lib/api';
 import type { Currency, Settings } from '../lib/types';
+import { useFinAccounts } from '../lib/finHooks';
+import { cashAccountFor, cutoffOf } from '../lib/finance';
+import { fmtDate } from '../lib/format';
+import BackupPanel from './BackupPanel';
 import { Button, Card, Field, Input, PageHeader, Select, Textarea, errorText, toast } from '../ui';
 
 export default function SettingsView() {
   const current = useSettings();
+  const fin = useFinAccounts();
   const [f, setF] = useState<Settings>(current);
   const [methods, setMethods] = useState(current.paymentMethods.join('\n'));
   const [busy, setBusy] = useState(false);
@@ -58,10 +63,37 @@ export default function SettingsView() {
             <Textarea rows={5} value={methods} onChange={(e) => setMethods(e.target.value)} />
           </Field>
         </div>
+        {fin.cash.length > 0 && (
+          <div className="mt-6 border-t border-line pt-5">
+            <div className="font-extrabold">ربط طرق الدفع بالصناديق والمصارف</div>
+            <p className="mb-3 mt-1 text-sm text-muted">
+              كل دفعة طالب أو بيع يُسجل تلقائيا كسند قبض في الصندوق أو المصرف المرتبط بطريقة الدفع. تاريخ فاصل الأرشيف: {fmtDate(cutoffOf(f))}.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {methods
+                .split('\n')
+                .map((m) => m.trim())
+                .filter(Boolean)
+                .map((m) => (
+                  <Field key={m} label={m}>
+                    <Select
+                      value={cashAccountFor(m, f)}
+                      onChange={(e) => setF({ ...f, methodAccounts: { ...(f.methodAccounts || {}), [m]: e.target.value } })}
+                    >
+                      {fin.cash.map((a) => (
+                        <option key={a.id} value={a.id}>{a.name}{a.active ? '' : ' (أرشيف)'}</option>
+                      ))}
+                    </Select>
+                  </Field>
+                ))}
+            </div>
+          </div>
+        )}
         <div className="mt-5">
           <Button onClick={submit} busy={busy}>حفظ الإعدادات</Button>
         </div>
       </Card>
+      <BackupPanel className="mt-6 max-w-2xl" />
     </>
   );
 }

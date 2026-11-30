@@ -1,12 +1,12 @@
-import type { Currency, Mark } from './types';
+import type { FinCurrency, Mark } from './types';
 
-export const CURRENCY_LABEL: Record<Currency, string> = { SAR: 'ر.س', YER: 'ر.ي' };
-export const CURRENCY_NAME: Record<Currency, string> = { SAR: 'ريال سعودي', YER: 'ريال يمني' };
+export const CURRENCY_LABEL: Record<FinCurrency, string> = { SAR: 'ر.س', YER: 'ر.ي', USD: '$' };
+export const CURRENCY_NAME: Record<FinCurrency, string> = { SAR: 'ريال سعودي', YER: 'ريال يمني', USD: 'دولار أمريكي' };
 
 export const num = (n: number | undefined | null) =>
   (Number(n) || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
 
-export const money = (n: number | undefined | null, c: Currency) => `${num(n)} ${CURRENCY_LABEL[c]}`;
+export const money = (n: number | undefined | null, c: FinCurrency) => `${num(n)} ${CURRENCY_LABEL[c]}`;
 
 export const today = () => toISO(new Date());
 

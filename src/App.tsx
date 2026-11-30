@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useAuth } from './lib/auth';
 import { isConfigured } from './lib/firebase';
 import { can, ROLE_LABELS } from './lib/roles';
@@ -13,6 +13,10 @@ import Products from './views/Products';
 import Users from './views/Users';
 import SettingsView from './views/Settings';
 import AccountView from './views/Account';
+import Finance from './views/finance/Finance';
+import { downloadBackup } from './lib/backup';
+import { isDirty, onDirtyChange } from './lib/session';
+import { Modal, errorText, toast } from './ui';
 import type { Role } from './lib/types';
 
 interface NavItem {
@@ -23,9 +27,10 @@ interface NavItem {
 
 const NAV: NavItem[] = [
   { key: '', label: 'الرئيسية', show: () => true },
-  { key: 'students', label: 'الطلاب', show: (r) => can.staff(r) },
-  { key: 'courses', label: 'الدورات', show: () => true },
-  { key: 'products', label: 'المنتجات', show: (r) => can.staff(r) },
+  { key: 'students', label: 'الطلاب', show: (r) => can.staff(r) || r === 'accountant' },
+  { key: 'courses', label: 'الدورات', show: (r) => r !== 'ai_agent' },
+  { key: 'products', label: 'المنتجات', show: (r) => can.staff(r) || r === 'accountant' },
+  { key: 'finance', label: 'المالية', show: (r) => can.accounting(r) },
   { key: 'users', label: 'المستخدمون', show: (r) => can.manageUsers(r) },
   { key: 'settings', label: 'الإعدادات', show: (r) => can.settings(r) },
   { key: 'account', label: 'حسابي', show: () => true },
@@ -44,6 +49,41 @@ export default function App() {
   const { user, profile, loading, problem, logout } = useAuth();
   const route = useRoute();
   const [menu, setMenu] = useState(false);
+  const [askBackup, setAskBackup] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const dirty = useSyncExternalStore(onDirtyChange, isDirty);
+  const backupRole = can.backup(profile?.role);
+
+  // تنبيه المتصفح عند إغلاق التبويب مع تعديلات لم تُحفظ نسختها الاحتياطية
+  useEffect(() => {
+    if (!backupRole || !dirty) return;
+    const h = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', h);
+    return () => window.removeEventListener('beforeunload', h);
+  }, [backupRole, dirty]);
+
+  const requestLogout = () => (backupRole ? setAskBackup(true) : logout());
+  useEffect(() => {
+    const h = () => requestLogout();
+    window.addEventListener('intai:logout', h);
+    return () => window.removeEventListener('intai:logout', h);
+  });
+  const backupThenLogout = async () => {
+    setBackingUp(true);
+    try {
+      await downloadBackup(profile?.name || '');
+      toast('تم تنزيل النسخة الاحتياطية');
+      await logout();
+    } catch (e) {
+      toast(errorText(e), true);
+    } finally {
+      setBackingUp(false);
+      setAskBackup(false);
+    }
+  };
 
   if (!isConfigured)
     return (
@@ -70,6 +110,7 @@ export default function App() {
   else if (section === 'students') page = <Students />;
   else if (section === 'courses') page = route[1] ? <CourseDetail id={route[1]} /> : <Courses />;
   else if (section === 'products') page = <Products />;
+  else if (section === 'finance') page = <Finance />;
   else if (section === 'users') page = <Users />;
   else if (section === 'settings') page = <SettingsView />;
   else if (section === 'account') page = <AccountView />;
@@ -99,7 +140,7 @@ export default function App() {
     <div className="border-t border-line pt-4">
       <div className="px-1 text-sm font-bold">{profile.name}</div>
       <div className="px-1 text-xs text-muted">{ROLE_LABELS[role]}</div>
-      <button onClick={logout} className="mt-3 w-full rounded-lg border border-line py-2 text-sm font-bold text-ink-2 hover:border-ink">
+      <button onClick={requestLogout} className="mt-3 w-full rounded-lg border border-line py-2 text-sm font-bold text-ink-2 hover:border-ink">
         تسجيل الخروج
       </button>
     </div>
@@ -150,6 +191,26 @@ export default function App() {
       <main className="min-w-0 flex-1 px-4 py-5 sm:px-6 lg:px-8 lg:py-8">
         <div className="mx-auto max-w-6xl">{page}</div>
       </main>
+      {askBackup && (
+        <Modal
+          title="تسجيل الخروج"
+          onClose={() => setAskBackup(false)}
+          footer={
+            <>
+              <Button variant="outline" onClick={() => setAskBackup(false)}>إلغاء</Button>
+              <Button variant="outline" onClick={() => { setAskBackup(false); logout(); }}>خروج بدون نسخة</Button>
+              <Button onClick={backupThenLogout} busy={backingUp}>تنزيل النسخة ثم الخروج</Button>
+            </>
+          }
+        >
+          <p className="text-[15px]">
+            {dirty
+              ? 'حصلت تعديلات في هذه الجلسة ولم تُنزل لها نسخة احتياطية بعد.'
+              : 'هل تريد تنزيل نسخة احتياطية كاملة على جهازك قبل الخروج؟'}
+          </p>
+          <p className="mt-2 text-sm text-muted">تُنزل ملفين: JSON للاستعادة و Excel للقراءة.</p>
+        </Modal>
+      )}
       <Toaster />
     </div>
   );

@@ -26,7 +26,7 @@ export default function Courses() {
   const [filter, setFilter] = useState<'active' | CourseStatus | 'all'>('active');
   const [q, setQ] = useState('');
   const [form, setForm] = useState(false);
-  const finance = can.finance(profile?.role);
+  const finance = can.fees(profile?.role);
 
   const counts = useMemo(() => {
     const m = new Map<string, number>();

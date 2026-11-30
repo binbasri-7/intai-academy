@@ -7,6 +7,45 @@ import { accountTotals, fmtDate, num, today, weekdayName } from '../lib/format';
 import type { Account, Student } from '../lib/types';
 import { Button, Card, Empty, PageHeader, Stat } from '../ui';
 import { useMyCourses } from './Courses';
+import { useBalances, useDrafts, useFinAccounts } from '../lib/finHooks';
+import { FIN_CURRENCIES } from '../lib/finance';
+import { CURRENCY_LABEL } from '../lib/format';
+
+function FinanceCard() {
+  const accounts = useFinAccounts();
+  const { balances, loading } = useBalances();
+  const drafts = useDrafts();
+  const cash = accounts.cash.filter((a) => a.active);
+  if (!accounts.loading && !accounts.list.length) return null;
+  return (
+    <Card className="mb-6">
+      <div className="flex items-center justify-between border-b border-line p-4">
+        <div className="font-extrabold">أرصدة الصناديق والمصارف</div>
+        <div className="flex items-center gap-3">
+          {drafts.data.length > 0 && <span className="text-sm font-bold text-amber-700">{drafts.data.length} مسودة بانتظار الاعتماد</span>}
+          <Button size="sm" variant="ghost" onClick={() => go('finance')}>المالية</Button>
+        </div>
+      </div>
+      {loading ? (
+        <Empty>جار الحساب…</Empty>
+      ) : (
+        <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+          {cash.map((a) => (
+            <div key={a.id} className="rounded-lg bg-paper p-3">
+              <div className="text-sm font-bold text-muted">{a.name}</div>
+              {FIN_CURRENCIES.filter((c) => Math.abs(balances[a.id]?.[c] || 0) > 0.004).map((c) => (
+                <div key={c} className="text-lg font-extrabold">
+                  <span className="ltr">{num(balances[a.id]![c])}</span> <span className="text-sm">{CURRENCY_LABEL[c]}</span>
+                </div>
+              ))}
+              {!FIN_CURRENCIES.some((c) => Math.abs(balances[a.id]?.[c] || 0) > 0.004) && <div className="text-muted">0</div>}
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
 
 export default function Dashboard() {
   const { profile } = useAuth();
@@ -47,6 +86,8 @@ export default function Dashboard() {
         title={`${hour < 12 ? 'صباح الخير' : 'مساء الخير'}، ${profile?.name.split(' ')[0] || ''}`}
         subtitle={`${weekdayName(t)} ${fmtDate(t)}`}
       />
+
+      {can.accounting(profile?.role) && <FinanceCard />}
 
       {staff && (
         <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">

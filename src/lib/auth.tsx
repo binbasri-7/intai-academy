@@ -4,6 +4,7 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import type { UserProfile } from './types';
 import { resetStore } from './store';
+import { clearDirty } from './session';
 
 interface AuthState {
   user: User | null;
@@ -64,6 +65,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = async () => {
     resetStore();
+    clearDirty();
     await signOut(auth);
   };
 

@@ -49,7 +49,8 @@ export default function EnrollModal({ course, enrolledIds, onClose }: { course: 
           discount: Number(discount) || 0,
           firstPayment: Number(paid) > 0 ? { amount: Number(paid), date: today(), method, by: profile?.name || '' } : undefined,
         },
-        profile?.name || ''
+        profile?.name || '',
+        settings
       );
       toast(`تم تسجيل ${picked.name} في الدورة`);
       onClose();

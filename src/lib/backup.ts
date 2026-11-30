@@ -1,0 +1,89 @@
+import { collection, getDocs } from 'firebase/firestore';
+import { db } from './firebase';
+import { clearDirty } from './session';
+import { today } from './format';
+
+/** كل مجموعات قاعدة البيانات */
+export const COLLECTIONS: { name: string; label: string }[] = [
+  { name: 'students', label: 'الطلاب' },
+  { name: 'courses', label: 'الدورات' },
+  { name: 'enrollments', label: 'التسجيلات' },
+  { name: 'accounts', label: 'رسوم الطلاب' },
+  { name: 'attendance', label: 'الحضور' },
+  { name: 'products', label: 'المنتجات' },
+  { name: 'sales', label: 'المبيعات' },
+  { name: 'fin_accounts', label: 'دليل الحسابات' },
+  { name: 'fin_entries', label: 'القيود' },
+  { name: 'fin_months', label: 'الأشهر' },
+  { name: 'counters', label: 'العدادات' },
+  { name: 'settings', label: 'الإعدادات' },
+  { name: 'users', label: 'المستخدمون' },
+];
+
+function download(blob: Blob, name: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(a.href);
+    a.remove();
+  }, 1000);
+}
+
+/**
+ * تنزيل نسخة احتياطية كاملة لكل ما يملك المستخدم صلاحية قراءته:
+ * ملف JSON (للاستعادة البرمجية) وملف Excel (للقراءة).
+ */
+export async function downloadBackup(by: string, onProgress?: (t: string) => void) {
+  const data: Record<string, any[]> = {};
+  const skipped: string[] = [];
+  for (const c of COLLECTIONS) {
+    onProgress?.(c.label);
+    try {
+      const s = await getDocs(collection(db, c.name));
+      data[c.name] = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+    } catch {
+      skipped.push(c.label);
+    }
+  }
+  const stamp = `${today()}_${new Date().toTimeString().slice(0, 5).replace(':', '-')}`;
+  const json = { app: 'intai-academy', exportedAt: new Date().toISOString(), by, collections: data };
+  download(new Blob([JSON.stringify(json, null, 1)], { type: 'application/json' }), `intai-backup_${stamp}.json`);
+
+  onProgress?.('Excel');
+  const XLSX = await import('xlsx');
+  const wb = XLSX.utils.book_new();
+  wb.Workbook = { Views: [{ RTL: true }] } as any;
+  const flat = (o: any) =>
+    Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v !== null && typeof v === 'object' ? JSON.stringify(v) : v]));
+  for (const c of COLLECTIONS) {
+    if (!data[c.name]?.length) continue;
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data[c.name].map(flat)), c.label.slice(0, 31));
+  }
+  // أسطر القيود بشكل جدولي (سطر لكل حركة)
+  if (data.fin_entries?.length) {
+    const rows = data.fin_entries.flatMap((e: any) =>
+      (e.lines || []).map((l: any) => ({
+        القيد: e.id,
+        الرقم: e.number ?? '',
+        التاريخ: e.date,
+        النوع: e.type,
+        الحساب: l.account,
+        اسم_الحساب: l.accountName,
+        العملة: l.currency,
+        مدين: l.debit,
+        دائن: l.credit,
+        الشخص: e.person || '',
+        البيان: e.notes || '',
+        الحالة: e.status,
+        المصدر: e.source,
+      }))
+    );
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'أسطر القيود');
+  }
+  XLSX.writeFile(wb, `intai-backup_${stamp}.xlsx`);
+  clearDirty();
+  return { skipped, counts: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, v.length])) };
+}

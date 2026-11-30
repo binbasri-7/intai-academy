@@ -1,0 +1,404 @@
+import { useState } from 'react';
+import { collection, doc, getDoc, getDocs, query, setDoc, updateDoc, where } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
+import { useAuth } from '../../lib/auth';
+import { useSettings } from '../../lib/hooks';
+import { saveSettings, linkExistingPayment, linkExistingSale } from '../../lib/api';
+import { convertArchive, readArchiveZip, type ArchiveResult } from '../../lib/archive';
+import { ACC, DEFAULT_CUTOFF, DEFAULT_METHOD_ACCOUNTS, cutoffOf, monthName, prevMonth } from '../../lib/finance';
+import { createEntry, ensureCounters, existingEntryIds, lockMonth, writeEntries } from '../../lib/finApi';
+import { CURRENCY_LABEL, fmtDate, normalize, num } from '../../lib/format';
+import { useFinMonths } from '../../lib/finHooks';
+import type { Account, Course, Enrollment, FinEntry, Payment, Sale } from '../../lib/types';
+import { Badge, Button, Card, Field, Input, Table, Td, errorText, toast } from '../../ui';
+import { FIRST_MONTH, monthsBetween } from './common';
+
+/* ---------- مطابقة الأسماء ---------- */
+const tokens = (s: string) =>
+  normalize(s)
+    .replace(/[^؀-ۿa-z0-9 ]/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.replace(/^ال/, ''))
+    .filter((t) => t.length > 1 && !['بن', 'ابن', 'بنت', 'ابو', 'عبد'].includes(t));
+
+export function nameScore(a: string, b: string) {
+  const A = tokens(a);
+  const B = new Set(tokens(b));
+  if (!A.length || !B.size) return 0;
+  const common = A.filter((t) => B.has(t)).length;
+  return common / Math.min(A.length, B.size);
+}
+
+interface PayRow {
+  accountId: string;
+  index: number;
+  payment: Payment;
+  student: string;
+  course: string;
+  currency: string;
+  match?: { id: string; person: string; date: string; amount: number; number?: number; score: number };
+}
+
+function Step({ n, title, children, done }: { n: number; title: string; children: React.ReactNode; done?: boolean }) {
+  return (
+    <Card className="p-5">
+      <div className="mb-3 flex items-center gap-3">
+        <span className={`flex h-8 w-8 items-center justify-center rounded-full text-sm font-extrabold ${done ? 'bg-emerald-600 text-white' : 'bg-ink text-white'}`}>
+          {done ? '✓' : n}
+        </span>
+        <h3 className="text-lg font-extrabold">{title}</h3>
+      </div>
+      {children}
+    </Card>
+  );
+}
+
+export default function Migration() {
+  const { profile } = useAuth();
+  const settings = useSettings();
+  const months = useFinMonths();
+  const cutoff = cutoffOf(settings);
+  const [arch, setArch] = useState<ArchiveResult | null>(null);
+  const [busy, setBusy] = useState('');
+  const [progress, setProgress] = useState('');
+  const [migrated, setMigrated] = useState<string>('');
+  const [openSAR, setOpenSAR] = useState(6156.5);
+  const [openYER, setOpenYER] = useState(51810);
+  const [pays, setPays] = useState<PayRow[] | null>(null);
+  const [sync, setSync] = useState<string>('');
+
+  const run = async (key: string, fn: () => Promise<void>) => {
+    setBusy(key);
+    try {
+      await fn();
+    } catch (e) {
+      toast(errorText(e), true);
+    } finally {
+      setBusy('');
+      setProgress('');
+    }
+  };
+
+  /* 1. قراءة الأرشيف */
+  const onFile = (f: File) =>
+    run('read', async () => {
+      const r = convertArchive(readArchiveZip(await f.arrayBuffer()));
+      setArch(r);
+    });
+
+  /* 2. الترحيل */
+  const migrate = () =>
+    run('migrate', async () => {
+      if (!arch) return;
+      if (arch.checks.some((c) => !c.ok) && !window.confirm('بعض نتائج التحقق لا تطابق. المتابعة؟')) return;
+      // الحسابات: الناقصة فقط حتى لا تُمسح تعديلات المحاسب
+      const existingAcc = new Set((await getDocs(collection(db, 'fin_accounts'))).docs.map((d) => d.id));
+      const accs = arch.accounts.filter((a) => !existingAcc.has(a.id));
+      for (let i = 0; i < accs.length; i += 10) {
+        await Promise.all(accs.slice(i, i + 10).map(({ id, ...a }) => setDoc(doc(db, 'fin_accounts', id), JSON.parse(JSON.stringify(a)))));
+        setProgress(`الحسابات ${Math.min(i + 10, accs.length)} / ${accs.length}`);
+      }
+      const ids = await existingEntryIds(['source', 'archive']);
+      const res = await writeEntries(arch.entries, ids, (d, t) => setProgress(`القيود ${d} / ${t}`));
+      await ensureCounters(arch.counters);
+      await saveSettings({
+        ...settings,
+        cutoffDate: settings.cutoffDate || DEFAULT_CUTOFF,
+        methodAccounts: { ...DEFAULT_METHOD_ACCOUNTS, ...(settings.methodAccounts || {}) },
+        paymentMethods: settings.paymentMethods.includes('مصرف المشقاص') ? settings.paymentMethods : [...settings.paymentMethods, 'مصرف المشقاص'],
+        financeEnabled: true,
+      });
+      setMigrated(`أُضيف ${accs.length} حساب، وتُرحل ${res.written} قيد (وتُجوهل ${res.skipped} موجود مسبقا).`);
+      toast('تم ترحيل الأرشيف');
+    });
+
+  /* 3. القيد الافتتاحي لمصرف المشقاص */
+  const opening = () =>
+    run('opening', async () => {
+      const exists = await getDocs(query(collection(db, 'fin_entries'), where('source', '==', 'opening')));
+      if (!exists.empty) throw new Error('القيد الافتتاحي موجود مسبقا. يمكن تعديله من تبويب السندات والقيود.');
+      const lines = [];
+      for (const [cur, v] of [['SAR', openSAR], ['YER', openYER]] as const) {
+        if (!v) continue;
+        lines.push({ account: ACC.mashqas, accountName: 'مصرف المشقاص', currency: cur, debit: v, credit: 0 });
+        lines.push({ account: ACC.mainBox, accountName: 'الصندوق الرئيسي', currency: cur, debit: 0, credit: v });
+      }
+      await createEntry(
+        {
+          id: 'opening_mashqas',
+          type: 'opening',
+          date: cutoff,
+          lines,
+          notes: `إعادة تصنيف: رصيد مصرف المشقاص (حساب الأكاديمية 254304583) كما في كشف المصرف بتاريخ ${fmtDate(cutoff)}، وكان مقيدا ضمن الصندوق الرئيسي في النظام السابق`,
+          source: 'opening',
+          status: 'posted',
+          by: profile!.name,
+        },
+        profile!
+      );
+      toast('تم إنشاء القيد الافتتاحي');
+    });
+
+  /* 4. إقفال أشهر الأرشيف */
+  const lastArchiveMonth = prevMonth(cutoff.slice(0, 7));
+  const toLock = monthsBetween(FIRST_MONTH, lastArchiveMonth).filter((m) => !months.map.get(m)?.locked);
+  const lockArchive = () =>
+    run('lock', async () => {
+      for (const m of toLock) {
+        setProgress(`إقفال ${monthName(m)}`);
+        await lockMonth(m, profile!.name);
+      }
+      toast(`تم إقفال الأشهر حتى ${monthName(lastArchiveMonth)}`);
+    });
+
+  /* 5. مطابقة دفعات الطلاب قبل تاريخ الأرشيف */
+  const analyze = () =>
+    run('analyze', async () => {
+      const [accSnap, enrSnap, archSnap] = await Promise.all([
+        getDocs(collection(db, 'accounts')),
+        getDocs(collection(db, 'enrollments')),
+        getDocs(query(collection(db, 'fin_entries'), where('source', '==', 'archive'))),
+      ]);
+      const enr = new Map(enrSnap.docs.map((d) => [d.id, d.data() as Enrollment]));
+      const receipts = archSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<FinEntry, 'id'>) }))
+        .filter((e) => e.type === 'receipt');
+      const used = new Set<string>();
+      // الإيصالات المربوطة مسبقا لا تُستخدم مرة أخرى
+      accSnap.docs.forEach((d) => ((d.data() as Account).payments || []).forEach((p) => p.archiveRef && used.add(p.archiveRef)));
+      const rows: PayRow[] = [];
+      accSnap.docs.forEach((d) => {
+        const acc = d.data() as Account;
+        const e = enr.get(d.id);
+        (acc.payments || []).forEach((p, index) => {
+          if (p.date > cutoff || p.entryId || p.archiveRef) return;
+          const cands = receipts
+            .filter((r) => !used.has(r.id) && r.currency === acc.currency && Math.abs(r.amount - p.amount) < 0.01)
+            .map((r) => ({
+              r,
+              days: Math.abs((+new Date(r.date) - +new Date(p.date)) / 86400000),
+              score: nameScore(e?.studentName || '', r.person || ''),
+            }))
+            .filter((c) => c.days <= 7 && c.score >= 0.5)
+            .sort((a, b) => b.score - a.score || a.days - b.days);
+          const best = cands[0];
+          if (best) used.add(best.r.id);
+          rows.push({
+            accountId: d.id,
+            index,
+            payment: p,
+            student: e?.studentName || '—',
+            course: e?.courseName || '—',
+            currency: acc.currency,
+            match: best
+              ? { id: best.r.id, person: best.r.person || '', date: best.r.date, amount: best.r.amount, number: best.r.number, score: best.score }
+              : undefined,
+          });
+        });
+      });
+      setPays(rows);
+    });
+
+  const applyMatches = () =>
+    run('apply', async () => {
+      if (!pays) return;
+      const byAcc = new Map<string, PayRow[]>();
+      pays.filter((r) => r.match).forEach((r) => byAcc.set(r.accountId, [...(byAcc.get(r.accountId) || []), r]));
+      let n = 0;
+      for (const [accId, rows] of byAcc) {
+        const acc = (await getDoc(doc(db, 'accounts', accId))).data() as Account;
+        const payments = (acc.payments || []).map((p, i) => {
+          const r = rows.find((x) => x.index === i);
+          return { ...p, id: p.id || `legacy${i}`, ...(r?.match ? { archiveRef: r.match.id } : {}) };
+        });
+        await updateDoc(doc(db, 'accounts', accId), { payments });
+        n += rows.length;
+      }
+      toast(`تم ربط ${n} دفعة بسنداتها في الأرشيف`);
+      await analyze();
+    });
+
+  /* 6. مزامنة الدفعات والمبيعات بعد تاريخ الأرشيف */
+  const doSync = () =>
+    run('sync', async () => {
+      const [accSnap, enrSnap, courseSnap, salesSnap] = await Promise.all([
+        getDocs(collection(db, 'accounts')),
+        getDocs(collection(db, 'enrollments')),
+        getDocs(collection(db, 'courses')),
+        getDocs(collection(db, 'sales')),
+      ]);
+      const enr = new Map(enrSnap.docs.map((d) => [d.id, d.data() as Enrollment]));
+      const courses = new Map(courseSnap.docs.map((d) => [d.id, { id: d.id, ...(d.data() as Omit<Course, 'id'>) }]));
+      let p = 0;
+      let s = 0;
+      for (const d of accSnap.docs) {
+        const acc = d.data() as Account;
+        const e = enr.get(d.id);
+        const c = courses.get(acc.courseId);
+        if (!e || !c) continue;
+        for (let i = 0; i < (acc.payments || []).length; i++) {
+          const pay = acc.payments[i];
+          if (pay.entryId || pay.date <= cutoff) continue;
+          if (await linkExistingPayment(d.id, i, e, c, settings)) p++;
+          setProgress(`دفعات الطلاب ${p}`);
+        }
+      }
+      for (const d of salesSnap.docs) {
+        const sale = d.data() as Sale;
+        if (!sale.paid || sale.receipts?.length || sale.date <= cutoff) continue;
+        if (await linkExistingSale(d.id, settings)) s++;
+      }
+      setSync(`أُنشئ ${p} سند قبض لدفعات الطلاب و${s} لمبيعات المنتجات.`);
+      toast('تمت المزامنة');
+    });
+
+  const unmatched = pays?.filter((r) => !r.match) || [];
+  const matched = pays?.filter((r) => r.match) || [];
+
+  return (
+    <div className="space-y-4">
+      <Card className="p-4 text-sm leading-7 text-ink-2">
+        تاريخ فاصل الأرشيف: <b>{fmtDate(cutoff)}</b>. كل ما قبله وفي يومه يأتي من أرشيف النظام السابق فقط، وما بعده من هذا النظام وكشوف مصرف المشقاص.
+        كل الخطوات آمنة للتكرار: إعادة تشغيلها لا تكرر أي سجل.
+      </Card>
+
+      <Step n={1} title="قراءة ملف الأرشيف" done={!!arch}>
+        <p className="mb-3 text-sm text-muted">
+          اختر الملف المضغوط الأصلي (intai-academy-accounting-extracted.zip). يُقرأ على جهازك فقط، ويُرحل منه مجلد الأكاديمية (academy_only) فقط.
+        </p>
+        <input
+          type="file"
+          accept=".zip"
+          disabled={!!busy}
+          className="block text-sm file:ml-3 file:rounded-lg file:border-0 file:bg-ink file:px-3 file:py-2 file:font-bold file:text-white"
+          onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (f) onFile(f);
+              }}
+        />
+        {arch && (
+          <div className="mt-4 space-y-3">
+            <Table head={['التحقق', 'المتوقع (SUMMARY.json)', 'الناتج', '']}>
+              {arch.checks.map((c) => (
+                <tr key={c.label}>
+                  <Td>{c.label}</Td>
+                  <Td className="ltr text-right">{c.expected}</Td>
+                  <Td className="ltr text-right">{c.actual}</Td>
+                  <Td>{c.ok ? <Badge tone="green">مطابق</Badge> : <Badge tone="red">غير مطابق</Badge>}</Td>
+                </tr>
+              ))}
+            </Table>
+            <p className="text-sm">
+              الفترة {fmtDate(arch.dateRange.from)} - {fmtDate(arch.dateRange.to)} · {arch.accounts.length} حساب · {arch.entries.length} قيد ·
+              أرقام السندات القادمة: قبض {arch.counters.receipt}، صرف {arch.counters.payment}، قيود {arch.counters.journal}
+            </p>
+            {arch.skipped.map((s) => (
+              <p key={s} className="text-sm text-amber-700">{s}</p>
+            ))}
+            <div className="text-sm">
+              أرصدة الصناديق في نهاية الأرشيف:{' '}
+              {Object.entries(arch.cashBalances).map(([acc, b]) => (
+                <span key={acc} className="ml-4">
+                  <b>{arch.accounts.find((a) => a.id === acc)?.name}</b>:{' '}
+                  {Object.entries(b).filter(([, v]) => v).map(([c, v]) => `${num(v)} ${CURRENCY_LABEL[c as 'SAR']}`).join(' · ')}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+      </Step>
+
+      <Step n={2} title="ترحيل الأرشيف" done={!!migrated}>
+        <p className="mb-3 text-sm text-muted">
+          يضيف دليل الحسابات والقيود (قبض، صرف، قيود بسيطة ومزدوجة)، ويضبط أرقام السندات لتكمل من الأرشيف، ويفعّل ربط دفعات الدورات والمبيعات بالمالية.
+        </p>
+        <Button onClick={migrate} busy={busy === 'migrate'} disabled={!arch || !!busy}>ترحيل الأرشيف</Button>
+        {progress && busy === 'migrate' && <span className="mr-3 text-sm text-muted">{progress}</span>}
+        {migrated && <p className="mt-3 text-sm font-bold text-emerald-700">{migrated}</p>}
+      </Step>
+
+      <Step n={3} title="القيد الافتتاحي لمصرف المشقاص">
+        <p className="mb-3 text-sm text-muted">
+          الصندوق الرئيسي في النظام السابق كان يشمل حساب مصرف المشقاص. هذا القيد ينقل رصيد المصرف كما في كشفه بتاريخ {fmtDate(cutoff)} من الصندوق الرئيسي إلى مصرف
+          المشقاص، وما يتبقى في الصندوق الرئيسي يطابقه المحاسب بالجرد الفعلي.
+        </p>
+        <div className="grid max-w-md grid-cols-2 gap-3">
+          <Field label="رصيد المشقاص بالسعودي">
+            <Input type="number" value={openSAR} onChange={(e) => setOpenSAR(Number(e.target.value))} />
+          </Field>
+          <Field label="رصيد المشقاص باليمني">
+            <Input type="number" value={openYER} onChange={(e) => setOpenYER(Number(e.target.value))} />
+          </Field>
+        </div>
+        <Button className="mt-3" onClick={opening} busy={busy === 'opening'} disabled={!!busy}>إنشاء القيد الافتتاحي</Button>
+      </Step>
+
+      <Step n={4} title="إقفال أشهر الأرشيف" done={toLock.length === 0}>
+        <p className="mb-3 text-sm text-muted">
+          يقفل الأشهر من {monthName(FIRST_MONTH)} حتى {monthName(lastArchiveMonth)} ويحفظ أرصدتها، فلا تُعدل ولا تُعاد قراءتها. شهر {monthName(cutoff.slice(0, 7))} يبقى مفتوحا لأنه يضم ما بعد الأرشيف.
+        </p>
+        <Button onClick={lockArchive} busy={busy === 'lock'} disabled={!!busy || toLock.length === 0}>
+          {toLock.length ? `إقفال ${toLock.length} شهر` : 'كل أشهر الأرشيف مقفلة'}
+        </Button>
+        {progress && busy === 'lock' && <span className="mr-3 text-sm text-muted">{progress}</span>}
+      </Step>
+
+      <Step n={5} title="مطابقة دفعات الطلاب المسجلة قبل تاريخ الأرشيف">
+        <p className="mb-3 text-sm text-muted">
+          الدفعات المسجلة في هذا النظام بتاريخ {fmtDate(cutoff)} أو قبله موجودة في الأرشيف، فلا يُنشأ لها سند جديد. هنا تُربط كل دفعة بسند القبض الأصلي (بالاسم
+          والمبلغ والعملة وفارق 7 أيام على الأكثر) للتوثيق.
+        </p>
+        <Button variant="outline" onClick={analyze} busy={busy === 'analyze'} disabled={!!busy}>تحليل الدفعات</Button>
+        {pays && (
+          <div className="mt-4 space-y-3">
+            <p className="text-sm">
+              دفعات قبل التاريخ غير مربوطة: <b>{pays.length}</b> · وُجد لها مطابق: <b className="text-emerald-700">{matched.length}</b> · بلا مطابق:{' '}
+              <b className="text-amber-700">{unmatched.length}</b>
+            </p>
+            {pays.length > 0 && (
+              <Table head={['الطالب', 'الدورة', 'الدفعة', 'السند المطابق في الأرشيف']}>
+                {pays.map((r) => (
+                  <tr key={`${r.accountId}_${r.index}`}>
+                    <Td className="font-bold">{r.student}</Td>
+                    <Td className="text-sm">{r.course}</Td>
+                    <Td className="whitespace-nowrap">
+                      {num(r.payment.amount)} {CURRENCY_LABEL[r.currency as 'SAR']} · {fmtDate(r.payment.date)}
+                    </Td>
+                    <Td className="text-sm">
+                      {r.match ? (
+                        <>
+                          <Badge tone="green">سند {r.match.number}</Badge> {r.match.person} · {fmtDate(r.match.date)}
+                        </>
+                      ) : (
+                        <Badge tone="amber">لا يوجد مطابق — يراجعه المحاسب</Badge>
+                      )}
+                    </Td>
+                  </tr>
+                ))}
+              </Table>
+            )}
+            {matched.length > 0 && (
+              <Button onClick={applyMatches} busy={busy === 'apply'} disabled={!!busy}>اعتماد الربط ({matched.length})</Button>
+            )}
+            {unmatched.length > 0 && (
+              <p className="text-sm text-muted">
+                الدفعات بلا مطابق تبقى كما هي (لا يُنشأ لها سند لأن تاريخها ضمن فترة الأرشيف). راجعها مع سجل الأرشيف: قد يكون اسم الطالب مكتوبا بشكل مختلف أو
+                دُفعت على عدة سندات.
+              </p>
+            )}
+          </div>
+        )}
+      </Step>
+
+      <Step n={6} title="مزامنة الدفعات والمبيعات بعد تاريخ الأرشيف" done={!!sync}>
+        <p className="mb-3 text-sm text-muted">
+          ينشئ سند قبض واحدا لكل دفعة طالب وكل بيعة مسجلة بعد {fmtDate(cutoff)} ولم تُربط بالمالية بعد. من الآن فصاعدا يحدث هذا تلقائيا عند تسجيل أي دفعة.
+        </p>
+        <Button onClick={doSync} busy={busy === 'sync'} disabled={!!busy || !settings.financeEnabled}>مزامنة</Button>
+        {progress && busy === 'sync' && <span className="mr-3 text-sm text-muted">{progress}</span>}
+        {sync && <p className="mt-3 text-sm font-bold text-emerald-700">{sync}</p>}
+      </Step>
+    </div>
+  );
+}

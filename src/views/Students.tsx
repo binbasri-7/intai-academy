@@ -70,7 +70,7 @@ export default function Students() {
           <>
             <Button variant="outline" onClick={() => exportPdf(report(), settings)}>تصدير PDF</Button>
             <Button variant="outline" onClick={() => exportExcel(report(), settings)}>تصدير Excel</Button>
-            <Button onClick={() => setForm('new')}>إضافة طالب</Button>
+            {can.staff(profile?.role) && <Button onClick={() => setForm('new')}>إضافة طالب</Button>}
           </>
         }
       />
@@ -102,7 +102,7 @@ export default function Students() {
                   </Td>
                   <Td className="whitespace-nowrap text-left">
                     <Button size="sm" variant="ghost" onClick={() => setView(s)}>عرض</Button>
-                    <Button size="sm" variant="ghost" onClick={() => setForm(s)}>تعديل</Button>
+                    {can.staff(profile?.role) && <Button size="sm" variant="ghost" onClick={() => setForm(s)}>تعديل</Button>}
                   </Td>
                 </tr>
               );
@@ -118,6 +118,7 @@ export default function Students() {
           enrollments={byStudent.get(view.id) || []}
           accMap={accMap}
           canDelete={can.deleteRecords(profile?.role)}
+          canEdit={can.staff(profile?.role)}
           onEdit={() => {
             setForm(view);
             setView(null);
@@ -134,6 +135,7 @@ function StudentView({
   enrollments,
   accMap,
   canDelete,
+  canEdit,
   onEdit,
   onClose,
 }: {
@@ -141,6 +143,7 @@ function StudentView({
   enrollments: Enrollment[];
   accMap: Map<string, Account>;
   canDelete: boolean;
+  canEdit: boolean;
   onEdit: () => void;
   onClose: () => void;
 }) {
@@ -169,7 +172,7 @@ function StudentView({
       footer={
         <>
           {canDelete && <Button variant="danger" onClick={remove}>حذف الطالب</Button>}
-          <Button variant="outline" onClick={onEdit}>تعديل البيانات</Button>
+          {canEdit && <Button variant="outline" onClick={onEdit}>تعديل البيانات</Button>}
         </>
       }
     >

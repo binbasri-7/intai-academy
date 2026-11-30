@@ -31,7 +31,7 @@ type Tab = 'students' | 'attend' | 'sheet' | 'reports' | 'info';
 export default function CourseDetail({ id }: { id: string }) {
   const { profile } = useAuth();
   const role = profile?.role;
-  const finance = can.finance(role);
+  const finance = can.fees(role);
   const { courses, enrollments, trainer } = useMyCourses();
   const course = courses.data.find((c) => c.id === id);
   const roster = useMemo(
@@ -39,9 +39,12 @@ export default function CourseDetail({ id }: { id: string }) {
     [enrollments.data, id]
   );
   const accounts = useCollection<Account>('accounts', [['courseId', id]], finance);
+  // المحاسب لا يرى الحضور (ليس من عمله)
+  const seesAttendance = role !== 'accountant';
   const attendance = useCollection<AttendanceDay>(
     'attendance',
-    trainer ? [['courseId', id], ['trainerId', profile!.id]] : [['courseId', id]]
+    trainer ? [['courseId', id], ['trainerId', profile!.id]] : [['courseId', id]],
+    seesAttendance
   );
   const [tab, setTab] = useState<Tab>(trainer ? 'attend' : 'students');
   const [edit, setEdit] = useState(false);
@@ -62,8 +65,12 @@ export default function CourseDetail({ id }: { id: string }) {
 
   const tabs: { key: Tab; label: string }[] = [
     { key: 'students', label: `الطلاب (${roster.length})` },
-    { key: 'attend', label: 'التحضير' },
-    { key: 'sheet', label: 'كشف الحضور' },
+    ...(seesAttendance
+      ? ([
+          { key: 'attend', label: 'التحضير' },
+          { key: 'sheet', label: 'كشف الحضور' },
+        ] as { key: Tab; label: string }[])
+      : []),
     { key: 'reports', label: 'الكشوفات' },
     { key: 'info', label: 'بيانات الدورة' },
   ];
@@ -143,7 +150,7 @@ function Roster({
 }) {
   const { profile } = useAuth();
   const role = profile?.role;
-  const finance = can.finance(role);
+  const finance = can.fees(role);
   const [enroll, setEnroll] = useState(false);
   const [acc, setAcc] = useState<Enrollment | null>(null);
 
@@ -506,7 +513,7 @@ function Reports({
 }) {
   const { profile } = useAuth();
   const settings = useSettings();
-  const finance = can.finance(profile?.role);
+  const finance = can.fees(profile?.role);
   const [busy, setBusy] = useState('');
 
   const namesReport = (): Report => ({
@@ -573,7 +580,9 @@ function Reports({
 
   const items = [
     { key: 'names', title: 'كشف أسماء الطلاب', desc: 'الأسماء وأرقام الجوال مع عمود للتوقيع', report: namesReport },
-    { key: 'att', title: 'كشف الحضور والغياب', desc: 'جميع أيام الدورة مع نسبة حضور كل طالب', report: () => attendanceReport(course, roster, attByDay) },
+    ...(profile?.role !== 'accountant'
+      ? [{ key: 'att', title: 'كشف الحضور والغياب', desc: 'جميع أيام الدورة مع نسبة حضور كل طالب', report: () => attendanceReport(course, roster, attByDay) }]
+      : []),
     ...(finance ? [{ key: 'fin', title: 'الكشف المالي', desc: 'المستحق والمدفوع والمتبقي لكل طالب بالعملتين', report: financeReport }] : []),
   ];
 

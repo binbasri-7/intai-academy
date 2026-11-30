@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { collection, doc, onSnapshot, query, where, type Query } from 'firebase/firestore';
+import { collection, doc, onSnapshot, query, where, type Query, type WhereFilterOp } from 'firebase/firestore';
 import { db } from './firebase';
 
 /**
@@ -79,12 +79,16 @@ function useEntry<T>(key: string | null, start: () => Entry | null, fallback: T)
   return useSyncExternalStore(subscribe, getSnap);
 }
 
+/** شرط استعلام: [الحقل، القيمة] للمساواة، أو [الحقل، المعامل، القيمة] */
+export type Filter = [string, any] | [string, WhereFilterOp, any];
+const norm = (f: Filter): [string, WhereFilterOp, any] => (f.length === 3 ? f : [f[0], '==', f[1]]);
+
 export function useCollection<T>(
   name: string,
-  filters: [string, any][] = [],
+  filters: Filter[] = [],
   enabled = true
 ): { data: T[]; loading: boolean; error?: string } {
-  const key = enabled ? `${name}?${filters.map(([f, v]) => `${f}=${v}`).join('&')}` : null;
+  const key = enabled ? `${name}?${filters.map((x) => norm(x).join(' ')).join('&')}` : null;
   return useEntry<T[]>(
     key,
     () =>
@@ -93,7 +97,7 @@ export function useCollection<T>(
             key,
             (set, fail) => {
               let q: Query = collection(db, name);
-              if (filters.length) q = query(q, ...filters.map(([f, v]) => where(f, '==', v)));
+              if (filters.length) q = query(q, ...filters.map((x) => where(...norm(x))));
               return onSnapshot(
                 q,
                 (snap) => set(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),

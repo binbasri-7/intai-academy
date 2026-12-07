@@ -35,6 +35,7 @@ export default function AccountModal({
   const [currency, setCurrency] = useState<Currency>(base.currency);
   const [price, setPrice] = useState(base.price);
   const [discount, setDiscount] = useState(base.discount);
+  const [discountReason, setDiscountReason] = useState(base.discountReason || '');
   const [amount, setAmount] = useState(0);
   const [date, setDate] = useState(today());
   const [method, setMethod] = useState(settings.paymentMethods[0] || 'نقدا');
@@ -44,7 +45,7 @@ export default function AccountModal({
   const cutoff = cutoffOf(settings);
 
   const t = accountTotals({ price, discount, payments: base.payments });
-  const changed = currency !== base.currency || price !== base.price || discount !== base.discount;
+  const changed = currency !== base.currency || price !== base.price || discount !== base.discount || discountReason !== (base.discountReason || '');
 
   const run = async (fn: () => Promise<unknown>, msg: string) => {
     setBusy(true);
@@ -62,7 +63,7 @@ export default function AccountModal({
 
   const saveFeesNow = () => {
     const { id, ...rest } = base;
-    return run(() => saveFees(id, { currency, price: Number(price) || 0, discount: Number(discount) || 0 }, rest), 'تم حفظ الرسوم');
+    return run(() => saveFees(id, { currency, price: Number(price) || 0, discount: Number(discount) || 0, discountReason: Number(discount) > 0 ? discountReason.trim() : '' }, rest), 'تم حفظ الرسوم');
   };
 
   const addPayment = async () => {
@@ -78,11 +79,12 @@ export default function AccountModal({
         enrollment,
         course,
         { amount: Number(amount), date, method, by: profile?.name || '', note },
-        settings
+        settings,
+        profile?.role
       );
     }, 'تم تسجيل الدفعة');
     if (ok)
-      notify({ id: profile!.id, name: profile!.name }, 'payments', `دفعة جديدة: ${num(Number(amount))} ${CURRENCY_LABEL[currency]}`, `${enrollment.studentName} - ${course.name} (${method})`, {
+      notify({ id: profile!.id, name: profile!.name }, 'payments', `${['admin', 'deputy', 'accountant'].includes(profile?.role || '') ? 'دفعة جديدة' : 'دفعة بانتظار التثبيت'}: ${num(Number(amount))} ${CURRENCY_LABEL[currency]}`, `${enrollment.studentName} - ${course.name} (${method})`, {
         link: `courses/${course.id}`,
       });
     if (ok) {
@@ -117,6 +119,8 @@ export default function AccountModal({
           note: p.note,
           balance: { due, paid, remaining: due - paid },
           code: p.entryId || p.id,
+          discount: Number(discount) > 0 ? { amount: Number(discount), reason: discountReason, before: Number(price) } : undefined,
+          pending: p.pending,
         },
         settings
       );
@@ -153,6 +157,11 @@ export default function AccountModal({
             <Field label="الخصم">
               <Input type="number" min={0} value={discount} onChange={(e) => setDiscount(Number(e.target.value))} />
             </Field>
+            {Number(discount) > 0 && (
+              <Field label="سبب الخصم" className="col-span-2">
+                <Input value={discountReason} onChange={(e) => setDiscountReason(e.target.value)} placeholder="مثال: خصم مبكر، منحة..." />
+              </Field>
+            )}
           </div>
           {changed && <Button variant="dark" onClick={saveFeesNow} busy={busy}>حفظ تعديل الرسوم</Button>}
           <div className="grid grid-cols-3 gap-2 rounded-lg bg-paper p-3 text-sm">
@@ -180,6 +189,9 @@ export default function AccountModal({
               <Input value={note} onChange={(e) => setNote(e.target.value)} />
             </Field>
           </div>
+          {!['admin', 'deputy', 'accountant'].includes(profile?.role || '') && date > cutoff && (
+            <p className="rounded-lg bg-brand-soft p-2 text-xs font-bold text-brand-dark">تُسجل الدفعة وتبقى معلقة في المالية حتى يثبتها المحاسب أو الإدارة.</p>
+          )}
           {date <= cutoff && (
             <p className="rounded-lg bg-amber-50 p-2 text-xs font-bold text-amber-800">
               تاريخ الدفعة في فترة الأرشيف (حتى {fmtDate(cutoff)})، فلن يُنشأ لها سند قبض في المالية لأنها مسجلة في النظام السابق.
@@ -201,7 +213,7 @@ export default function AccountModal({
                 <b>{num(p.amount)}</b> · {p.method} · {fmtDate(p.date)}
                 {p.note && <span className="text-muted"> · {p.note}</span>}
                 <span className="text-muted"> · بواسطة {p.by}</span>{' '}
-                {p.entryId ? <Badge tone="green">في المالية</Badge> : p.archiveRef ? <Badge tone="gray">في الأرشيف</Badge> : null}
+                {p.pending ? <Badge tone="amber">بانتظار التثبيت</Badge> : p.entryId ? <Badge tone="green">مثبت في المالية</Badge> : p.archiveRef ? <Badge tone="gray">في الأرشيف</Badge> : null}
               </div>
               <div className="flex gap-3">
                 <button className="text-sm font-bold text-brand" onClick={() => printReceipt(p, i)}>سند قبض</button>

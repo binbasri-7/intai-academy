@@ -23,7 +23,7 @@ export function buildAIPrompt(accounts: { number: string; name: string }[]) {
   const list = accounts.map((a) => `${a.number} = ${a.name}`).join('\n');
   return `أنت محاسب مساعد لأكاديمية الذكاء الاصطناعي الدولية. مرفق لك:
 1) ملف Excel "قالب استيراد كشف الحساب".
-2) كشف حساب من مصرف المشقاص (PDF أو صورة). حساب الأكاديمية رقم 254304583. المصرف يصدر كشفا منفصلا لكل عملة (ريال يمني أو ريال سعودي).
+2) كشف حساب من مصرف المشقاص (PDF أو صورة). حساب الأكاديمية رقم 254304583، وهو "الصندوق الرئيسي" في نظام الأكاديمية. المصرف يصدر كشفا منفصلا لكل عملة (ريال يمني أو ريال سعودي).
 
 المطلوب: عبئ ورقة "الكشف" في القالب بكل عمليات كشف الحساب، سطر لكل عملية، بنفس ترتيب الكشف، ثم أعد لي ملف Excel بنفس الأعمدة تماما دون تغيير أسمائها:
 - التاريخ: بصيغة YYYY-MM-DD.
@@ -145,7 +145,7 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
   const { profile } = useAuth();
   const settings = useSettings();
   const cutoff = cutoffOf(settings);
-  const [bank, setBank] = useState<string>(ACC.mashqas);
+  const [bank, setBank] = useState<string>(ACC.mainBox);
   const [stmtCur, setStmtCur] = useState<FinCurrency>('YER');
   const [showPrompt, setShowPrompt] = useState(false);
   const prompt = useMemo(() => buildAIPrompt(accounts.leaves.filter((a) => a.active)), [accounts.leaves]);
@@ -167,9 +167,11 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
   const resolveBank = (v: unknown) => {
     const s = String(v ?? '').trim();
     if (!s) return bank;
-    if (s.includes('مشقاص')) return ACC.mashqas;
-    if (s.includes('عمقي') || s.includes('عقمي')) return ACC.omqi;
+    // حساب المشقاص (العمقي سابقا) هو الصندوق الرئيسي
+    if (s.includes('مشقاص') || s.includes('عمقي') || s.includes('عقمي') || s.includes('الرئيسي')) return ACC.mainBox;
+    if (s.includes('نثريات') || s.includes('نقد')) return ACC.pettyBox;
     const n = s.match(/^\d+/)?.[0];
+    if (n === ACC.mashqas || n === ACC.omqi) return ACC.mainBox;
     if (n && accounts.map.get(n)?.cash) return n;
     const byName = accounts.cash.find((a) => s.includes(a.name) || a.name.includes(s));
     return byName?.id || bank;
@@ -349,7 +351,7 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
             type: r.dir === 'in' ? 'receipt' : 'payment',
             number: start ? (r.dir === 'in' ? rn++ : pn++) : undefined,
             date: r.date,
-            lines: simpleLines(r.dir, r.bank, counter, r.amount, r.currency, accounts.names),
+            lines: simpleLines(r.dir, r.bank, counter, r.amount, r.currency, accounts.names, r.date),
             cashAccount: r.bank,
             person: r.person || undefined,
             notes: [r.desc, r.notes].filter(Boolean).join(' - ') || undefined,
@@ -401,7 +403,7 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
           {showPrompt && <textarea readOnly value={prompt} className="mt-3 h-64 w-full rounded-lg border border-line bg-white p-3 text-xs leading-6" />}
         </div>
         <div className="grid gap-4 sm:grid-cols-4">
-          <Field label="المصرف الافتراضي" hint="إذا كان عمود المصرف فارغا">
+          <Field label="الصندوق" hint="المشقاص = الصندوق الرئيسي">
             <AccountPicker value={bank} onChange={setBank} accounts={banks} />
           </Field>
           <Field label="عملة الكشف" hint="إذا كان عمود العملة فارغا">
@@ -429,7 +431,7 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
           </div>
         </div>
         <p className="mt-3 text-sm text-muted">
-          يقبل كشف مصرف المشقاص أو العمقي بكل العملات في ملف واحد. العمليات حتى {fmtDate(cutoff)} تُتجاهل لأنها في الأرشيف، والمكرر يُكتشف تلقائيا.
+          كشف المشقاص يسقط في الصندوق الرئيسي بعملته، والحساب المقابل يسقط بالمعادل السعودي بسعر يوم العملية. العمليات حتى {fmtDate(cutoff)} تُتجاهل لأنها في الأرشيف، والمكرر يُكتشف تلقائيا.
           {profile?.role === 'ai_agent' && ' كل ما تستورده يُحفظ كمسودات باسم "ذكاء اصطناعي".'}
         </p>
       </Card>

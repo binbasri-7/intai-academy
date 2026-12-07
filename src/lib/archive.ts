@@ -7,7 +7,7 @@
  */
 import { unzipSync, strFromU8 } from 'fflate';
 import type { EntryLine, FinAccount, FinCurrency, FinEntry, EntryType } from './types';
-import { ACC, BASE_ACCOUNTS, imbalance, kindOf, makeEntry } from './finance';
+import { BASE_ACCOUNTS, imbalance, kindOf, makeEntry } from './finance';
 
 export const ARCHIVE_BY = 'الأرشيف (النظام السابق)';
 
@@ -102,7 +102,6 @@ export function readArchiveZip(buf: ArrayBuffer) {
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
-const isPL = (num: string) => num.startsWith('3') || num.startsWith('4');
 
 export function convertArchive(a: ReturnType<typeof readArchiveZip>): ArchiveResult {
   const skipped: string[] = [];
@@ -158,62 +157,29 @@ export function convertArchive(a: ReturnType<typeof readArchiveZip>): ArchiveRes
       continue;
     }
     const v = vouchers.get(je.id);
-    let lines: EntryLine[] = jl.map((l) => ({
+    // الأسطر كما في النظام السابق تماما: كل سطر بعملته، ومعادله بالسعودي من الأرشيف نفسه
+    const lines: EntryLine[] = jl.map((l) => ({
       account: String(l.accountNumber),
       accountName: names[String(l.accountNumber)] || l.accountName,
       currency: l.currencyCode,
       debit: l.amount < 0 ? r2(-l.amount) : 0,
       credit: l.amount > 0 ? r2(l.amount) : 0,
+      base: r2(Math.abs(l.mainCurrencyAmount_SAR)),
       ...(l.notes ? { note: l.notes.slice(0, 200) } : {}),
     }));
 
-    let type: EntryType = 'journal';
+    let type: EntryType = !v ? 'compound' : 'journal';
     let cashAccount: string | undefined;
     let archiveSAR: number | undefined;
 
     if (v && (v.type === 'receiving' || v.type === 'spending')) {
       type = v.type === 'receiving' ? 'receipt' : 'payment';
       cashAccount = String(v.accountNumber);
-      const counter = String(v.counterAccountNumber);
-      if (v.exchangeCurrencyCode && v.exchangeCurrencyCode !== v.currencyCode) {
-        archiveSAR = v.exchangeCurrencyCode === 'SAR' ? v.exchangeAmount : undefined;
-        // الإيراد والمصروف يُعاد إثباتهما بعملة السند الأصلية (قرار الإدارة)
-        if (isPL(counter)) {
-          lines = lines.map((l) =>
-            l.account === counter
-              ? {
-                  ...l,
-                  currency: v.currencyCode,
-                  debit: l.debit ? v.amount : 0,
-                  credit: l.credit ? v.amount : 0,
-                }
-              : l
-          );
-        }
-      }
-    } else if (v && v.type === 'simple_tie') {
-      const d = String(v.debitAccountNumber);
-      const c = String(v.creditAccountNumber);
-      if (d.startsWith('1211') && c.startsWith('1211')) type = 'transfer';
+      if (v.exchangeCurrencyCode && v.exchangeCurrencyCode !== v.currencyCode && v.exchangeCurrencyCode === 'SAR') archiveSAR = v.exchangeAmount;
     }
-
-    // ما بقي غير متوازن بعملته (تحويل بين عملتين) يُوازن عبر حساب وسيط الصرافة
-    const diff = imbalance(lines);
-    const diffKeys = Object.keys(diff) as FinCurrency[];
-    if (diffKeys.length) {
-      if (type === 'journal' || type === 'transfer') type = 'exchange';
-      diffKeys.forEach((cur) => {
-        const d = diff[cur]!;
-        lines.push({
-          account: ACC.exchange,
-          accountName: names[ACC.exchange],
-          currency: cur,
-          debit: d < 0 ? r2(-d) : 0,
-          credit: d > 0 ? r2(d) : 0,
-          note: 'موازنة فرق العملة (مصارفة)',
-        });
-      });
-    }
+    // تحويل بين صندوقين بعملتين = مصارفة
+    const cashCur = new Set(lines.filter((l) => l.account.startsWith('1211')).map((l) => l.currency));
+    if (!v && cashCur.size > 1) type = 'exchange';
 
     const number = v ? v.voucherNumber : je.recordNumber;
     if (!v || v.type === 'simple_tie') maxJournal = Math.max(maxJournal, number || 0);
@@ -267,7 +233,7 @@ export function convertArchive(a: ReturnType<typeof readArchiveZip>): ArchiveRes
       add(`مجموع الصرف ${c}`, r2(s.spendingTotalsByCurrency[c] || 0), total(a.spending, c));
     });
   }
-  const unbalanced = entries.filter((e) => Object.keys(imbalance(e.data.lines)).length).length;
+  const unbalanced = entries.filter((e) => Math.abs(imbalance(e.data.lines, e.data.date)) > 0.05).length;
   add('قيود غير متوازنة بعد التحويل', 0, unbalanced);
   add('القيود المجهزة للترحيل', a.journal.length - skipped.length, entries.length);
 
@@ -276,7 +242,7 @@ export function convertArchive(a: ReturnType<typeof readArchiveZip>): ArchiveRes
   entries.forEach((e) =>
     e.data.lines.forEach((l) => {
       if (!l.account.startsWith('1211')) return;
-      const b = (cashBalances[l.account] ||= {});
+      const b = (cashBalances[l.account] ||= {}) as Record<string, number>;
       b[l.currency] = r2((b[l.currency] || 0) + l.debit - l.credit);
     })
   );

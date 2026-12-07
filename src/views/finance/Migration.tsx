@@ -1,17 +1,17 @@
 import { useState } from 'react';
-import { collection, doc, getDoc, getDocs, query, setDoc, updateDoc, where } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, updateDoc, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../lib/auth';
 import { useSettings } from '../../lib/hooks';
 import { saveSettings, linkExistingPayment, linkExistingSale } from '../../lib/api';
 import { convertArchive, readArchiveZip, type ArchiveResult } from '../../lib/archive';
 import { ACC, DEFAULT_CUTOFF, DEFAULT_METHOD_ACCOUNTS, cutoffOf, monthName, prevMonth } from '../../lib/finance';
-import { createEntry, ensureCounters, existingEntryIds, lockMonth, writeEntries } from '../../lib/finApi';
+import { ensureCounters, existingEntryIds, lockMonth, writeEntries } from '../../lib/finApi';
 import { CURRENCY_LABEL, fmtDate, normalize, num } from '../../lib/format';
 import { useFinMonths } from '../../lib/finHooks';
 import { buildHistory, writeHistory, type HistoryPlan } from '../../lib/history';
 import type { Account, Course, Customer, Enrollment, FinEntry, Payment, Sale, Student } from '../../lib/types';
-import { Badge, Button, Card, Field, Input, Table, Td, errorText, toast } from '../../ui';
+import { Badge, Button, Card, Table, Td, errorText, toast } from '../../ui';
 import { FIRST_MONTH, monthsBetween } from './common';
 
 /* ---------- مطابقة الأسماء ---------- */
@@ -63,8 +63,6 @@ export default function Migration() {
   const [busy, setBusy] = useState('');
   const [progress, setProgress] = useState('');
   const [migrated, setMigrated] = useState<string>('');
-  const [openSAR, setOpenSAR] = useState(6156.5);
-  const [openYER, setOpenYER] = useState(51810);
   const [pays, setPays] = useState<PayRow[] | null>(null);
   const [sync, setSync] = useState<string>('');
   const [hist, setHist] = useState<HistoryPlan | null>(null);
@@ -142,38 +140,44 @@ export default function Migration() {
         ...settings,
         cutoffDate: settings.cutoffDate || DEFAULT_CUTOFF,
         methodAccounts: { ...DEFAULT_METHOD_ACCOUNTS, ...(settings.methodAccounts || {}) },
-        paymentMethods: settings.paymentMethods.includes('مصرف المشقاص') ? settings.paymentMethods : [...settings.paymentMethods, 'مصرف المشقاص'],
+        paymentMethods: settings.paymentMethods.includes('المشقاص') || settings.paymentMethods.includes('مصرف المشقاص') ? settings.paymentMethods : [...settings.paymentMethods, 'المشقاص'],
         financeEnabled: true,
       });
       setMigrated(`أُضيف ${accs.length} حساب، وتُرحل ${res.written} قيد (وتُجوهل ${res.skipped} موجود مسبقا).`);
       toast('تم ترحيل الأرشيف');
     });
 
-  /* 3. القيد الافتتاحي لمصرف المشقاص */
-  const opening = () =>
-    run('opening', async () => {
-      const exists = await getDocs(query(collection(db, 'fin_entries'), where('source', '==', 'opening')));
-      if (!exists.empty) throw new Error('القيد الافتتاحي موجود مسبقا. يمكن تعديله من تبويب السندات والقيود.');
-      const lines = [];
-      for (const [cur, v] of [['SAR', openSAR], ['YER', openYER]] as const) {
-        if (!v) continue;
-        lines.push({ account: ACC.mashqas, accountName: 'مصرف المشقاص', currency: cur, debit: v, credit: 0 });
-        lines.push({ account: ACC.mainBox, accountName: 'الصندوق الرئيسي', currency: cur, debit: 0, credit: v });
+  /* 3. حساب المشقاص هو الصندوق الرئيسي: دمج أي حساب مصرف مشقاص منفصل أُنشئ سابقا */
+  const [merged, setMerged] = useState('');
+  const mergeMashqas = () =>
+    run('merge', async () => {
+      const [withAcc, openings] = await Promise.all([
+        getDocs(query(collection(db, 'fin_entries'), where('accounts', 'array-contains', ACC.mashqas))),
+        getDocs(query(collection(db, 'fin_entries'), where('source', '==', 'opening'))),
+      ]);
+      let moved = 0;
+      let removed = 0;
+      for (const d of openings.docs) {
+        await deleteDoc(d.ref);
+        removed++;
       }
-      await createEntry(
-        {
-          id: 'opening_mashqas',
-          type: 'opening',
-          date: cutoff,
+      for (const d of withAcc.docs) {
+        if (openings.docs.some((o) => o.id === d.id)) continue;
+        const e = d.data() as FinEntry;
+        const lines = e.lines.map((l) => (l.account === ACC.mashqas || l.account === ACC.omqi ? { ...l, account: ACC.mainBox, accountName: 'الصندوق الرئيسي' } : l));
+        await updateDoc(d.ref, {
           lines,
-          notes: `إعادة تصنيف: رصيد مصرف المشقاص (حساب الأكاديمية 254304583) كما في كشف المصرف بتاريخ ${fmtDate(cutoff)}، وكان مقيدا ضمن الصندوق الرئيسي في النظام السابق`,
-          source: 'opening',
-          status: 'posted',
-          by: profile!.name,
-        },
-        profile!
-      );
-      toast('تم إنشاء القيد الافتتاحي');
+          accounts: [...new Set(lines.map((l) => l.account))],
+          ...(e.cashAccount === ACC.mashqas || e.cashAccount === ACC.omqi ? { cashAccount: ACC.mainBox } : {}),
+        });
+        moved++;
+      }
+      for (const id of [ACC.mashqas, ACC.omqi, ACC.banksGroup]) {
+        if ((await getDoc(doc(db, 'fin_accounts', id))).exists()) await updateDoc(doc(db, 'fin_accounts', id), { active: false, cash: null, note: 'أُلغي: حساب المشقاص هو الصندوق الرئيسي' });
+      }
+      const fixMap = Object.fromEntries(Object.entries(settings.methodAccounts || {}).map(([k, v]) => [k, v === ACC.mashqas || v === ACC.omqi ? ACC.mainBox : v]));
+      await saveSettings({ ...settings, methodAccounts: { ...fixMap, 'المشقاص': ACC.mainBox, 'مصرف المشقاص': ACC.mainBox, 'نقدا': ACC.pettyBox } });
+      setMerged(`نُقل ${moved} قيد إلى الصندوق الرئيسي، وحُذف ${removed} قيد افتتاحي قديم، وأُوقف حساب المصرف المنفصل.`);
     });
 
   /* 4. إقفال أشهر الأرشيف */
@@ -355,20 +359,13 @@ export default function Migration() {
         {migrated && <p className="mt-3 text-sm font-bold text-emerald-700">{migrated}</p>}
       </Step>
 
-      <Step n={3} title="القيد الافتتاحي لمصرف المشقاص">
+      <Step n={3} title="المشقاص هو الصندوق الرئيسي" done={!!merged}>
         <p className="mb-3 text-sm text-muted">
-          الصندوق الرئيسي في النظام السابق كان يشمل حساب مصرف المشقاص. هذا القيد ينقل رصيد المصرف كما في كشفه بتاريخ {fmtDate(cutoff)} من الصندوق الرئيسي إلى مصرف
-          المشقاص، وما يتبقى في الصندوق الرئيسي يطابقه المحاسب بالجرد الفعلي.
+          حساب الأكاديمية في مصرف المشقاص (العمقي سابقا) هو "الصندوق الرئيسي"، وصندوق النثريات للنقد. إذا كان قد أُنشئ سابقا حساب "مصرف المشقاص" منفصل أو قيد
+          افتتاحي له، فهذه الخطوة تنقل كل قيوده إلى الصندوق الرئيسي وتحذف القيد الافتتاحي وتوقف الحساب المنفصل. آمنة للتكرار، ولا تمس الأشهر المقفلة.
         </p>
-        <div className="grid max-w-md grid-cols-2 gap-3">
-          <Field label="رصيد المشقاص بالسعودي">
-            <Input type="number" value={openSAR} onChange={(e) => setOpenSAR(Number(e.target.value))} />
-          </Field>
-          <Field label="رصيد المشقاص باليمني">
-            <Input type="number" value={openYER} onChange={(e) => setOpenYER(Number(e.target.value))} />
-          </Field>
-        </div>
-        <Button className="mt-3" onClick={opening} busy={busy === 'opening'} disabled={!!busy}>إنشاء القيد الافتتاحي</Button>
+        <Button variant="outline" onClick={mergeMashqas} busy={busy === 'merge'} disabled={!!busy}>دمج المشقاص في الصندوق الرئيسي</Button>
+        {merged && <p className="mt-3 text-sm font-bold text-emerald-700">{merged}</p>}
       </Step>
 
       <Step n={4} title="إقفال أشهر الأرشيف" done={toLock.length === 0}>

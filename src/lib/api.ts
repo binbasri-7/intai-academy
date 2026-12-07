@@ -30,7 +30,10 @@ import type {
   UserProfile,
 } from './types';
 import { nowISO } from './format';
-import { ACC, cashAccountFor, cutoffOf, makeEntry, revenueAccountFor, simpleLines } from './finance';
+import { ACC, cashAccountFor, cutoffOf, isPendingCash, makeEntry, revenueAccountFor, simpleLines } from './finance';
+
+/** من يثبت مباشرة في المالية؛ غيرهم (مسؤول التسجيل والسكرتير) تبقى مبالغهم معلقة حتى التثبيت */
+export const postsDirectly = (role?: Role) => !!role && ['admin', 'deputy', 'accountant'].includes(role);
 import { markDirty } from './session';
 
 const clean = <T extends object>(o: T) =>
@@ -105,9 +108,10 @@ export async function deleteCourse(id: string) {
 export async function enrollStudent(
   course: Course,
   student: Student,
-  acc: { currency: Currency; price: number; discount: number; firstPayment?: Payment },
+  acc: { currency: Currency; price: number; discount: number; discountReason?: string; firstPayment?: Payment },
   by: string,
-  settings?: Settings
+  settings?: Settings,
+  role?: Role
 ) {
   const existing = await getDocs(
     query(collection(db, 'enrollments'), where('courseId', '==', course.id), where('studentId', '==', student.id))
@@ -132,6 +136,7 @@ export async function enrollStudent(
     currency: acc.currency,
     price: acc.price,
     discount: acc.discount,
+    ...(acc.discount && acc.discountReason ? { discountReason: acc.discountReason } : {}),
     payments: [],
     updatedAt: nowISO(),
   };
@@ -139,7 +144,7 @@ export async function enrollStudent(
   await b.commit();
   markDirty();
   if (acc.firstPayment && acc.firstPayment.amount > 0 && settings) {
-    await addCoursePayment(ref.id, { ...enrollment, id: ref.id }, course, acc.firstPayment, settings);
+    await addCoursePayment(ref.id, { ...enrollment, id: ref.id }, course, acc.firstPayment, settings, role);
   }
 }
 
@@ -155,7 +160,7 @@ export async function removeEnrollment(id: string) {
 }
 
 /** حفظ الرسوم (العملة/السعر/الخصم) دون المساس بالدفعات */
-export async function saveFees(id: string, fees: { currency: Currency; price: number; discount: number }, base: Omit<Account, 'id'>) {
+export async function saveFees(id: string, fees: { currency: Currency; price: number; discount: number; discountReason?: string }, base: Omit<Account, 'id'>) {
   await setDoc(doc(db, 'accounts', id), { ...base, ...fees, updatedAt: nowISO() });
   markDirty();
 }
@@ -171,7 +176,8 @@ export async function addCoursePayment(
   enrollment: Enrollment,
   course: Pick<Course, 'id' | 'name' | 'mode' | 'revenueAccount'>,
   payment: Payment,
-  settings: Settings
+  settings: Settings,
+  role?: Role
 ): Promise<Payment> {
   const pid = payment.id || newId();
   const linked = !!settings.financeEnabled && payment.date > cutoffOf(settings);
@@ -190,19 +196,22 @@ export async function addCoursePayment(
       const entryId = `pay_${accountId}_${pid}`;
       p.entryId = entryId;
       const cash = cashAccountFor(p.method, settings);
+      // ما يسجله مسؤول التسجيل/السكرتير، أو ما طريقته غير النقد والمشقاص، يبقى معلقا حتى التثبيت
+      const status = postsDirectly(role) && !isPendingCash(cash) ? 'posted' : 'draft';
+      if (status === 'draft') p.pending = true;
       tx.set(
         doc(db, 'fin_entries', entryId),
         makeEntry({
           type: 'receipt',
           number: p.receiptNo,
           date: p.date,
-          lines: simpleLines('in', cash, revenueAccountFor(course), p.amount, acc.currency),
+          lines: simpleLines('in', cash, revenueAccountFor(course), p.amount, acc.currency, {}, p.date),
           cashAccount: cash,
           person: enrollment.studentName,
           notes: `رسوم ${course.name}${p.note ? ' - ' + p.note : ''}`,
           ref: p.note,
           source: 'course',
-          status: 'posted',
+          status,
           by: p.by,
           links: { courseId: course.id, studentId: enrollment.studentId, enrollmentId: accountId, paymentId: pid },
         })
@@ -248,18 +257,19 @@ export async function linkExistingPayment(
         type: 'receipt',
         number: p.receiptNo,
         date: p.date,
-        lines: simpleLines('in', cash, revenueAccountFor(course), p.amount, acc.currency),
+        lines: simpleLines('in', cash, revenueAccountFor(course), p.amount, acc.currency, {}, p.date),
         cashAccount: cash,
         person: enrollment.studentName,
         notes: `رسوم ${course.name}${p.note ? ' - ' + p.note : ''}`,
         ref: p.note,
         source: 'course',
-        status: 'posted',
+        status: isPendingCash(cash) ? 'draft' : 'posted',
         by: p.by,
         links: { courseId: course.id, studentId: enrollment.studentId, enrollmentId: accountId, paymentId: p.id },
       })
     );
     p.entryId = entryId;
+    if (isPendingCash(cash)) p.pending = true;
     payments[index] = p;
     tx.update(accRef, { payments, updatedAt: nowISO() });
     return true;
@@ -284,17 +294,17 @@ export async function linkExistingSale(saleId: string, settings: Settings) {
         type: 'receipt',
         number: no || undefined,
         date: sale.date,
-        lines: simpleLines('in', cash, ACC.revProducts, sale.paid, sale.currency),
+        lines: simpleLines('in', cash, ACC.revProducts, sale.paid, sale.currency, {}, sale.date),
         cashAccount: cash,
         person: sale.buyer,
         notes: `بيع ${sale.productName} (${sale.qty})`,
         source: 'sale',
-        status: 'posted',
+        status: isPendingCash(cash) ? 'draft' : 'posted',
         by: sale.by,
         links: { saleId },
       })
     );
-    tx.update(sRef, { receipts: [{ no, amount: sale.paid, date: sale.date, method: sale.method, entryId }] });
+    tx.update(sRef, { receipts: [{ no, amount: sale.paid, date: sale.date, method: sale.method, entryId, ...(isPendingCash(cash) ? { pending: true } : {}) }] });
     return true;
   });
 }
@@ -349,18 +359,18 @@ export async function saveProduct(p: Omit<Product, 'id' | 'createdAt'> & { id?: 
 
 export const deleteProduct = (id: string) => deleteDoc(doc(db, 'products', id));
 
-export async function addSale(s: Omit<Sale, 'id' | 'createdAt' | 'receipts'>, settings: Settings) {
+export async function addSale(s: Omit<Sale, 'id' | 'createdAt' | 'receipts'>, settings: Settings, role?: Role) {
   const ref = doc(collection(db, 'sales'));
   const b = writeBatch(db);
   b.set(ref, { ...s, paid: 0, receipts: [], createdAt: nowISO() });
   b.update(doc(db, 'products', s.productId), { stock: increment(-s.qty), updatedAt: nowISO() });
   await b.commit();
   markDirty();
-  if (s.paid > 0) await addSaleReceipt(ref.id, s.paid, s.method, s.date, s.by, settings);
+  if (s.paid > 0) await addSaleReceipt(ref.id, s.paid, s.method, s.date, s.by, settings, role);
 }
 
 /** تسجيل مبلغ مقبوض من بيعة (عند البيع أو التسديد لاحقا) مع سند قبض */
-export async function addSaleReceipt(saleId: string, amount: number, method: string, date: string, by: string, settings: Settings) {
+export async function addSaleReceipt(saleId: string, amount: number, method: string, date: string, by: string, settings: Settings, role?: Role) {
   const linked = !!settings.financeEnabled && date > cutoffOf(settings);
   await runTransaction(db, async (tx) => {
     const sRef = doc(db, 'sales', saleId);
@@ -371,20 +381,22 @@ export async function addSaleReceipt(saleId: string, amount: number, method: str
     const no = cSnap.exists() ? (cSnap.data().receipt as number) : 0;
     if (cSnap.exists()) tx.update(cRef, { receipt: no + 1 });
     const entryId = linked ? `sale_${saleId}_${receipts.length + 1}` : '';
+    let pending = false;
     if (linked) {
       const cash = cashAccountFor(method, settings);
+      pending = !(postsDirectly(role) && !isPendingCash(cash));
       tx.set(
         doc(db, 'fin_entries', entryId),
         makeEntry({
           type: 'receipt',
           number: no || undefined,
           date,
-          lines: simpleLines('in', cash, ACC.revProducts, amount, sale.currency),
+          lines: simpleLines('in', cash, ACC.revProducts, amount, sale.currency, {}, date),
           cashAccount: cash,
           person: sale.buyer,
           notes: `بيع ${sale.productName} (${sale.qty})`,
           source: 'sale',
-          status: 'posted',
+          status: pending ? 'draft' : 'posted',
           by,
           links: { saleId },
         })
@@ -392,7 +404,7 @@ export async function addSaleReceipt(saleId: string, amount: number, method: str
     }
     tx.update(sRef, {
       paid: (sale.paid || 0) + amount,
-      receipts: [...receipts, { no, amount, date, method, entryId }],
+      receipts: [...receipts, { no, amount, date, method, entryId, ...(pending ? { pending: true } : {}) }],
     });
   });
   markDirty();
@@ -434,7 +446,7 @@ export const DEFAULT_SETTINGS: Settings = {
   academyNameEn: 'International AI Academy',
   phone: '',
   address: '',
-  paymentMethods: ['نقدا', 'مصرف المشقاص', 'تحويل بنكي', 'الكريمي', 'أونلاين'],
+  paymentMethods: ['نقدا', 'المشقاص', 'الكريمي', 'تحويل آخر'],
   defaultCurrency: 'SAR',
 };
 

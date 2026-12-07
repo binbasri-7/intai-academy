@@ -11,13 +11,17 @@ import type {
   Settings,
 } from './types';
 import { nowISO } from './format';
+import { BASE_CURRENCY, activeCurrencies, currencyOf, nameOf, toBase } from './currency';
 
 /* ===================== ثوابت الحسابات ===================== */
 
 /** أرقام الحسابات الأساسية التي يعتمد عليها النظام */
 export const ACC = {
+  /** الصندوق الرئيسي = حساب الأكاديمية في مصرف المشقاص (254304583) */
   mainBox: '1211001',
+  /** صندوق النثريات = النقد */
   pettyBox: '1211003',
+  // حسابات قديمة أُلغيت (المشقاص صار هو الصندوق الرئيسي)؛ تبقى للدمج فقط
   banksGroup: '1212',
   omqi: '12120001',
   mashqas: '12120002',
@@ -32,7 +36,10 @@ export const ACC = {
   revProducts: '4210009',
 } as const;
 
-export const FIN_CURRENCIES: FinCurrency[] = ['SAR', 'YER', 'USD'];
+/** العملات المفعلة في دليل العملات (للأعمدة والاختيارات) */
+export const finCurrencies = (): FinCurrency[] => activeCurrencies();
+/** المفتاح الذي يُحفظ تحته المعادل بالسعودي في الأرصدة */
+export const BASE_KEY = 'BASE';
 
 export const KIND_LABEL: Record<AccountKind, string> = {
   asset: 'أصول',
@@ -45,9 +52,10 @@ export const KIND_LABEL: Record<AccountKind, string> = {
 export const TYPE_LABEL: Record<EntryType, string> = {
   receipt: 'سند قبض',
   payment: 'سند صرف',
+  journal: 'قيد بسيط',
+  compound: 'قيد مزدوج',
   transfer: 'تحويل',
   exchange: 'مصارفة',
-  journal: 'قيد يومية',
   opening: 'قيد افتتاحي',
 };
 
@@ -76,15 +84,12 @@ export const BASE_ACCOUNTS: Omit<FinAccount, 'id'>[] = [
   { number: '12', name: 'الأصول المتداولة', parent: '1', kind: 'asset', group: true, active: true },
   { number: '121', name: 'الأموال الجاهزة', parent: '12', kind: 'asset', group: true, active: true },
   { number: '1211', name: 'الصناديق', parent: '121', kind: 'asset', group: true, active: true },
-  { number: ACC.mainBox, name: 'الصندوق الرئيسي', parent: '1211', kind: 'asset', group: false, cash: 'box', active: true },
-  { number: ACC.pettyBox, name: 'صندوق النثريات', parent: '1211', kind: 'asset', group: false, cash: 'box', active: true },
-  { number: ACC.banksGroup, name: 'المصارف', parent: '121', kind: 'asset', group: true, active: true },
-  { number: ACC.omqi, name: 'مصرف العمقي (أرشيف)', parent: ACC.banksGroup, kind: 'asset', group: false, cash: 'bank', active: false, note: 'كان التعامل عبره سابقا، وتحول إلى مصرف المشقاص' },
-  { number: ACC.mashqas, name: 'مصرف المشقاص', parent: ACC.banksGroup, kind: 'asset', group: false, cash: 'bank', active: true, note: 'حساب الأكاديمية رقم 254304583' },
+  { number: ACC.mainBox, name: 'الصندوق الرئيسي', parent: '1211', kind: 'asset', group: false, cash: 'box', active: true, note: 'حساب الأكاديمية في مصرف المشقاص رقم 254304583 (كان العمقي سابقا)' },
+  { number: ACC.pettyBox, name: 'صندوق النثريات', parent: '1211', kind: 'asset', group: false, cash: 'box', active: true, note: 'النقد' },
   { number: '125', name: 'حسابات مدينة اخرى', parent: '12', kind: 'asset', group: true, active: true },
   { number: '1251', name: 'حسابات وسيطة', parent: '125', kind: 'asset', group: true, active: true },
   { number: ACC.exchange, name: 'وسيط الصرافة (مركز العملات)', parent: '1251', kind: 'asset', group: false, active: true, note: 'يوازن عمليات بيع وشراء العملات؛ رصيده بكل عملة يمثل فرق المصارفة' },
-  { number: ACC.suspense, name: 'فروقات وتسويات قيد المراجعة', parent: '1251', kind: 'asset', group: false, active: true, note: 'لكل مبلغ غير مصنف أو فرق جرد حتى يراجعه المحاسب' },
+  { number: ACC.suspense, name: 'مبالغ معلقة قيد التثبيت', parent: '1251', kind: 'asset', group: false, active: true, note: 'المبالغ المستلمة بطريقة غير النقد والمشقاص، وغير المصنفة، حتى يثبتها المحاسب أو الإدارة' },
   { number: '123', name: 'المدينون', parent: '12', kind: 'asset', group: true, active: true },
   { number: '1231', name: 'مدينون أفراد', parent: '123', kind: 'asset', group: true, active: true },
   { number: ACC.debtsIn, name: 'ديون لنا (سلف وذمم مدينة)', parent: '1231', kind: 'asset', group: false, active: true, note: 'المبالغ المصروفة سلفا لأشخاص أو المستحقة لنا' },
@@ -105,12 +110,15 @@ export const BASE_ACCOUNTS: Omit<FinAccount, 'id'>[] = [
   { number: ACC.revProducts, name: 'ايرادات بيع المنتجات', parent: '421', kind: 'revenue', group: false, active: true },
 ];
 
+/**
+ * أين يسقط المبلغ حسب طريقة الدفع:
+ * النقد → صندوق النثريات، المشقاص → الصندوق الرئيسي، وأي طريقة أخرى → معلق حتى يثبته المحاسب أو الإدارة.
+ */
 export const DEFAULT_METHOD_ACCOUNTS: Record<string, string> = {
-  'نقدا': ACC.mainBox,
-  'مصرف المشقاص': ACC.mashqas,
-  'تحويل بنكي': ACC.mashqas,
-  'أونلاين': ACC.mashqas,
-  'الكريمي': ACC.mashqas,
+  'نقدا': ACC.pettyBox,
+  'نقد': ACC.pettyBox,
+  'المشقاص': ACC.mainBox,
+  'مصرف المشقاص': ACC.mainBox,
 };
 
 export const DEFAULT_CUTOFF = '2026-11-16';
@@ -118,8 +126,13 @@ export const DEFAULT_CUTOFF = '2026-11-16';
 export const cutoffOf = (s: Settings) => s.cutoffDate || DEFAULT_CUTOFF;
 
 export function cashAccountFor(method: string, s: Settings): string {
-  return s.methodAccounts?.[method] || DEFAULT_METHOD_ACCOUNTS[method] || ACC.mainBox;
+  const m = s.methodAccounts?.[method] || DEFAULT_METHOD_ACCOUNTS[method] || ACC.suspense;
+  // الحسابات الملغاة (المشقاص القديم) تسقط في الصندوق الرئيسي
+  return m === ACC.mashqas || m === ACC.omqi ? ACC.mainBox : m;
 }
+
+/** المبلغ معلق إذا لم تُعرف وجهته (طريقة دفع غير النقد والمشقاص) */
+export const isPendingCash = (account?: string) => !account || account === ACC.suspense;
 
 export function revenueAccountFor(c: Pick<Course, 'revenueAccount' | 'mode'>): string {
   return c.revenueAccount || (c.mode === 'أونلاين' ? ACC.revOnline : ACC.revInPerson);
@@ -151,7 +164,14 @@ export interface EntryDraft {
 export function makeEntry(d: EntryDraft): Omit<FinEntry, 'id'> {
   const lines = d.lines
     .filter((l) => round(l.debit) !== 0 || round(l.credit) !== 0)
-    .map((l) => ({ ...l, debit: round(l.debit || 0), credit: round(l.credit || 0), accountName: l.accountName || '' }));
+    .map((l) => {
+      const debit = round(l.debit || 0);
+      const credit = round(l.credit || 0);
+      const base = l.base !== undefined && l.base !== null ? round(Math.abs(l.base)) : toBase(debit || credit, l.currency, d.date);
+      const out = { ...l, debit, credit, base, accountName: l.accountName || '' };
+      if (out.note === undefined) delete out.note;
+      return out;
+    });
   const currencies = [...new Set(lines.map((l) => l.currency))];
   const cashLine = d.cashAccount ? lines.find((l) => l.account === d.cashAccount) : undefined;
   const main = cashLine || lines[0];
@@ -167,6 +187,7 @@ export function makeEntry(d: EntryDraft): Omit<FinEntry, 'id'> {
     currencies,
     amount: round(amount),
     currency: (main?.currency || 'SAR') as FinCurrency,
+    baseAmount: round(lines.filter((l) => l.debit).reduce((t, l) => t + (l.base || 0), 0)),
     source: d.source,
     status: d.status,
     by: d.by,
@@ -182,69 +203,71 @@ export function makeEntry(d: EntryDraft): Omit<FinEntry, 'id'> {
   return out;
 }
 
-/** فرق كل عملة (مدين - دائن). القيد السليم فرقه صفر لكل عملة */
-export function imbalance(lines: EntryLine[]): Partial<Record<FinCurrency, number>> {
-  const r: Partial<Record<FinCurrency, number>> = {};
-  lines.forEach((l) => (r[l.currency] = round((r[l.currency] || 0) + (l.debit || 0) - (l.credit || 0))));
-  Object.keys(r).forEach((k) => r[k as FinCurrency] === 0 && delete r[k as FinCurrency]);
-  return r;
+/** المعادل بالسعودي لسطر (المحفوظ، أو يُحسب بسعر تاريخ القيد للقيود القديمة) */
+export const lineBase = (l: EntryLine, date?: string) =>
+  l.base !== undefined && l.base !== null ? Math.abs(l.base) : toBase(l.debit || l.credit, l.currency, date);
+
+/** فرق القيد بالعملة الأساسية (مدين - دائن). القيد السليم فرقه صفر */
+export function imbalance(lines: EntryLine[], date?: string): number {
+  return round(lines.reduce((t, l) => t + (l.debit ? lineBase(l, date) : 0) - (l.credit ? lineBase(l, date) : 0), 0));
 }
 
-export const isBalanced = (lines: EntryLine[]) => Object.keys(imbalance(lines)).length === 0;
+export const isBalanced = (lines: EntryLine[], date?: string) => Math.abs(imbalance(lines, date)) < 0.01;
 
-/** سند بسيط بطرفين: قبض (إلى الصندوق) أو صرف (من الصندوق) */
+/** القيد مصارفة إذا تحرك صندوق بعملتين مختلفتين (يحتاج تأكيد الإدارة) */
+export function isExchange(lines: EntryLine[], cashIds: Set<string>) {
+  const cur = new Set(lines.filter((l) => cashIds.has(l.account)).map((l) => l.currency));
+  return cur.size > 1;
+}
+
+/**
+ * سند قبض/صرف بطرفين: الصندوق بعملة المبلغ الأصلية، والحساب المقابل يسقط بالريال السعودي
+ * (معادل المبلغ بسعر يوم السند). إذا كان المبلغ بالسعودي فالطرفان بالسعودي.
+ */
 export function simpleLines(
   kind: 'in' | 'out',
   cash: string,
   counter: string,
   amount: number,
   currency: FinCurrency,
-  names: Record<string, string> = {}
+  names: Record<string, string> = {},
+  date?: string
 ): EntryLine[] {
-  const a = { account: cash, accountName: names[cash] || '', currency, debit: 0, credit: 0 };
-  const b = { account: counter, accountName: names[counter] || '', currency, debit: 0, credit: 0 };
+  const base = toBase(amount, currency, date);
+  const a: EntryLine = { account: cash, accountName: names[cash] || '', currency, debit: 0, credit: 0, base };
+  const b: EntryLine = { account: counter, accountName: names[counter] || '', currency: BASE_CURRENCY, debit: 0, credit: 0, base };
   if (kind === 'in') {
     a.debit = amount;
-    b.credit = amount;
+    b.credit = base;
   } else {
-    b.debit = amount;
+    b.debit = base;
     a.credit = amount;
   }
   return [a, b];
 }
 
-/** مصارفة: بيع عملة مقابل أخرى عبر حساب وسيط الصرافة، فتتوازن كل عملة وحدها */
-export function exchangeLines(
-  fromAcc: string,
-  fromCur: FinCurrency,
-  fromAmount: number,
-  toAcc: string,
-  toCur: FinCurrency,
-  toAmount: number,
-  names: Record<string, string> = {}
-): EntryLine[] {
-  const n = (a: string) => names[a] || '';
-  return [
-    { account: ACC.exchange, accountName: n(ACC.exchange), currency: fromCur, debit: fromAmount, credit: 0 },
-    { account: fromAcc, accountName: n(fromAcc), currency: fromCur, debit: 0, credit: fromAmount },
-    { account: toAcc, accountName: n(toAcc), currency: toCur, debit: toAmount, credit: 0 },
-    { account: ACC.exchange, accountName: n(ACC.exchange), currency: toCur, debit: 0, credit: toAmount },
-  ];
-}
-
 /* ===================== الأرصدة ===================== */
 
 /** يضيف حركات القيود المعتمدة إلى الأرصدة (مدين - دائن) */
-export function applyEntries(base: Balances, entries: Pick<FinEntry, 'lines' | 'status'>[]): Balances {
+export function applyEntries(base: Balances, entries: Pick<FinEntry, 'lines' | 'status' | 'date'>[]): Balances {
   const b: Balances = JSON.parse(JSON.stringify(base || {}));
   for (const e of entries) {
     if (e.status !== 'posted') continue;
     for (const l of e.lines) {
       const acc = (b[l.account] ||= {});
       acc[l.currency] = round((acc[l.currency] || 0) + (l.debit || 0) - (l.credit || 0));
+      const lb = lineBase(l, e.date);
+      acc[BASE_KEY] = round((acc[BASE_KEY] || 0) + (l.debit ? lb : -lb));
     }
   }
   return b;
+}
+
+/** المعادل بالسعودي لرصيد (إن لم يُحفظ في أرصدة إقفال قديمة يُحسب بسعر التاريخ) */
+export function baseOf(v: Record<string, number> | undefined, date?: string) {
+  if (!v) return 0;
+  if (v[BASE_KEY] !== undefined) return v[BASE_KEY];
+  return round(Object.entries(v).reduce((t, [c, x]) => t + toBase(x, c, date), 0));
 }
 
 /** يجمع أرصدة الحسابات الفرعية في آبائها */
@@ -325,19 +348,12 @@ export function numberToWords(n: number): string {
   return parts.join(' و');
 }
 
-const CUR_WORDS: Record<FinCurrency, { one: string; many: string; sub: string }> = {
-  SAR: { one: 'ريال سعودي', many: 'ريال سعودي', sub: 'هللة' },
-  YER: { one: 'ريال يمني', many: 'ريال يمني', sub: 'فلس' },
-  USD: { one: 'دولار أمريكي', many: 'دولار أمريكي', sub: 'سنت' },
-};
-
 /** المبلغ كتابة: "فقط ثلاثمائة ريال سعودي لا غير" */
 export function amountInWords(amount: number, currency: FinCurrency): string {
   const whole = Math.floor(Math.abs(amount));
   const frac = Math.round((Math.abs(amount) - whole) * 100);
-  const w = CUR_WORDS[currency];
-  let s = `${numberToWords(whole)} ${w.many}`;
-  if (frac) s += ` و${numberToWords(frac)} ${w.sub}`;
+  let s = `${numberToWords(whole)} ${nameOf(currency)}`;
+  if (frac) s += ` و${numberToWords(frac)} ${currencyOf(currency)?.sub || 'جزء'}`;
   return `فقط ${s} لا غير`;
 }
 

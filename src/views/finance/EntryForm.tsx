@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import { useAuth } from '../../lib/auth';
 import { can } from '../../lib/roles';
 import { approveEntry, createEntry, deleteEntry, updateEntry } from '../../lib/finApi';
-import { exchangeLines, imbalance, simpleLines, SOURCE_LABEL, TYPE_LABEL, amountInWords } from '../../lib/finance';
+import { ACC, SOURCE_LABEL, TYPE_LABEL, amountInWords, imbalance, isExchange, isPendingCash, lineBase, simpleLines } from '../../lib/finance';
+import { fromBase, rateText, toBase } from '../../lib/currency';
 import { CURRENCY_LABEL, fmtDate, num, today } from '../../lib/format';
 import { exportReceipt } from '../../lib/exporter';
 import { useSettings } from '../../lib/hooks';
@@ -11,17 +12,17 @@ import type { EntryLine, EntryType, FinAccount, FinCurrency, FinEntry } from '..
 import { Badge, Button, Field, Input, Modal, Textarea, cx, errorText, toast } from '../../ui';
 import { AccountPicker, CurrencySelect } from './common';
 
-type Mode = Exclude<EntryType, 'opening'>;
+type Mode = 'receipt' | 'payment' | 'journal' | 'compound';
 
 const MODES: { key: Mode; label: string; hint: string }[] = [
-  { key: 'receipt', label: 'سند قبض', hint: 'مبلغ وارد إلى صندوق أو مصرف' },
-  { key: 'payment', label: 'سند صرف', hint: 'مبلغ صادر من صندوق أو مصرف' },
-  { key: 'transfer', label: 'تحويل', hint: 'نقل مبلغ بين صندوقين/مصرفين بنفس العملة' },
-  { key: 'exchange', label: 'مصارفة', hint: 'بيع عملة مقابل عملة أخرى' },
-  { key: 'journal', label: 'قيد يومية', hint: 'قيد حر بعدة أسطر' },
+  { key: 'receipt', label: 'سند قبض', hint: 'مبلغ وارد إلى صندوق' },
+  { key: 'payment', label: 'سند صرف', hint: 'مبلغ صادر من صندوق' },
+  { key: 'journal', label: 'قيد بسيط', hint: 'طرف مدين وطرف دائن، ويمكن أن يكونا بعملتين (سعودي ويمني)' },
+  { key: 'compound', label: 'قيد مزدوج', hint: 'عدة أطراف مدينة ودائنة بأي عملات' },
 ];
 
 const emptyLine = (c: FinCurrency = 'SAR'): EntryLine => ({ account: '', accountName: '', currency: c, debit: 0, credit: 0 });
+const r2 = (n: number) => Math.round(n * 100) / 100;
 
 export default function EntryForm({
   entry,
@@ -38,95 +39,105 @@ export default function EntryForm({
   const settings = useSettings();
   const role = profile?.role;
   const isAgent = role === 'ai_agent';
-  const readOnly = !!entry && (entry.source === 'archive' || entry.source === 'course' || entry.source === 'sale');
+  const manager = can.deleteRecords(role);
+  const linked = !!entry && ['course', 'sale', 'service'].includes(entry.source);
+  const readOnly = !!entry && (entry.source === 'archive' || linked);
   const canEdit = !readOnly && (can.postEntries(role) || (isAgent && (!entry || (entry.status === 'draft' && entry.by === 'ذكاء اصطناعي'))));
+  const cashIds = useMemo(() => new Set(accounts.cash.map((a) => a.id)), [accounts.cash]);
 
-  // تحويل قيد موجود إلى حقول النموذج
+  // تحويل القيد الموجود إلى حقول النموذج
   const init = useMemo(() => {
     const e = entry;
-    const base = {
-      mode: (e ? (e.type === 'opening' ? 'journal' : e.type) : initialMode) as Mode,
+    const debitLine = e?.lines.find((l) => l.debit > 0);
+    const creditLine = e?.lines.find((l) => l.credit > 0);
+    let mode: Mode = initialMode;
+    if (e) {
+      if ((e.type === 'receipt' || e.type === 'payment') && e.lines.length === 2 && e.cashAccount) mode = e.type;
+      else if (e.lines.length === 2 && debitLine && creditLine) mode = 'journal';
+      else mode = 'compound';
+    }
+    return {
+      mode,
       date: e?.date || today(),
       person: e?.person || '',
       notes: e?.notes || '',
       ref: e?.ref || '',
-      cash: e?.cashAccount || accounts.cash.find((a) => a.active)?.id || '',
-      counter: '',
-      amount: e?.amount || 0,
-      currency: (e?.currency || 'SAR') as FinCurrency,
-      toCash: '',
-      toCurrency: 'YER' as FinCurrency,
-      toAmount: 0,
+      cash: e?.cashAccount || accounts.cash.find((a) => a.active)?.id || ACC.mainBox,
+      counter: e && e.cashAccount ? e.lines.find((l) => l.account !== e.cashAccount)?.account || '' : '',
+      amount: e?.cashAccount ? e.lines.find((l) => l.account === e.cashAccount)?.[e.type === 'payment' ? 'credit' : 'debit'] || e.amount : e?.amount || 0,
+      currency: (e?.cashAccount ? e.lines.find((l) => l.account === e.cashAccount)?.currency : e?.currency) || 'SAR',
+      dAcc: debitLine?.account || '',
+      dCur: debitLine?.currency || 'SAR',
+      dAmt: debitLine?.debit || 0,
+      cAcc: creditLine?.account || '',
+      cCur: creditLine?.currency || 'SAR',
+      cAmt: creditLine?.credit || 0,
+      cManual: !!e,
       lines: e ? e.lines.map((l) => ({ ...l })) : [emptyLine(), emptyLine()],
     };
-    if (e && (e.type === 'receipt' || e.type === 'payment') && e.lines.length === 2) {
-      base.counter = e.lines.find((l) => l.account !== e.cashAccount)?.account || '';
-    } else if (e && (e.type === 'receipt' || e.type === 'payment')) {
-      base.mode = 'journal';
-    }
-    if (e && e.type === 'transfer' && e.lines.length === 2) {
-      const from = e.lines.find((l) => l.credit > 0)!;
-      const to = e.lines.find((l) => l.debit > 0)!;
-      Object.assign(base, { cash: from.account, toCash: to.account, amount: from.credit, currency: from.currency });
-    } else if (e?.type === 'transfer') base.mode = 'journal';
-    if (e && e.type === 'exchange' && e.lines.length === 4) {
-      const from = e.lines.find((l) => l.credit > 0 && l.account !== '12510003')!;
-      const to = e.lines.find((l) => l.debit > 0 && l.account !== '12510003')!;
-      if (from && to)
-        Object.assign(base, { cash: from.account, amount: from.credit, currency: from.currency, toCash: to.account, toAmount: to.debit, toCurrency: to.currency });
-      else base.mode = 'journal';
-    } else if (e?.type === 'exchange') base.mode = 'journal';
-    return base;
   }, [entry]);
 
   const [f, setF] = useState(init);
   const [busy, setBusy] = useState(false);
+  const [approveCash, setApproveCash] = useState(entry && isPendingCash(entry.cashAccount) ? '' : entry?.cashAccount || '');
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
+
+  // القيد البسيط: الطرف الدائن يُحسب تلقائيا بسعر الصرف ما لم يُعدَّل يدويا
+  const simpleBase = toBase(Number(f.dAmt) || 0, f.dCur, f.date);
+  const cAmtAuto = f.cCur === f.dCur ? Number(f.dAmt) || 0 : fromBase(simpleBase, f.cCur, f.date);
+  const cAmt = f.cCur === f.dCur ? Number(f.dAmt) || 0 : f.cManual ? Number(f.cAmt) || 0 : cAmtAuto;
 
   const lines: EntryLine[] = useMemo(() => {
     const n = accounts.names;
-    if (f.mode === 'receipt') return simpleLines('in', f.cash, f.counter, Number(f.amount) || 0, f.currency, n);
-    if (f.mode === 'payment') return simpleLines('out', f.cash, f.counter, Number(f.amount) || 0, f.currency, n);
-    if (f.mode === 'transfer') return simpleLines('in', f.toCash, f.cash, Number(f.amount) || 0, f.currency, n);
-    if (f.mode === 'exchange')
-      return exchangeLines(f.cash, f.currency, Number(f.amount) || 0, f.toCash, f.toCurrency, Number(f.toAmount) || 0, n);
+    if (f.mode === 'receipt') return simpleLines('in', f.cash, f.counter, Number(f.amount) || 0, f.currency, n, f.date);
+    if (f.mode === 'payment') return simpleLines('out', f.cash, f.counter, Number(f.amount) || 0, f.currency, n, f.date);
+    if (f.mode === 'journal')
+      return [
+        { account: f.dAcc, accountName: n[f.dAcc] || '', currency: f.dCur, debit: Number(f.dAmt) || 0, credit: 0, base: simpleBase },
+        { account: f.cAcc, accountName: n[f.cAcc] || '', currency: f.cCur, debit: 0, credit: cAmt, base: simpleBase },
+      ];
     return f.lines.map((l) => ({ ...l, accountName: n[l.account] || '', debit: Number(l.debit) || 0, credit: Number(l.credit) || 0 }));
-  }, [f, accounts.names]);
+  }, [f, accounts.names, simpleBase, cAmt]);
 
-  const diff = imbalance(lines);
+  const diff = imbalance(lines, f.date);
+  const exchange = isExchange(lines, cashIds);
+  const needsManager = exchange && !manager;
   const problems: string[] = [];
   if (lines.some((l) => !l.account)) problems.push('اختر كل الحسابات');
-  if (Object.keys(diff).length) problems.push('القيد غير متوازن: ' + Object.entries(diff).map(([c, v]) => `${num(v)} ${CURRENCY_LABEL[c as FinCurrency]}`).join('، '));
+  if (Math.abs(diff) >= 0.01) problems.push(`القيد غير متوازن بالمعادل السعودي: الفرق ${num(diff)} ر.س`);
   if (!lines.some((l) => l.debit > 0)) problems.push('اكتب المبلغ');
-  if (f.mode === 'transfer' && f.cash === f.toCash) problems.push('اختر صندوقين مختلفين');
-  if (f.mode === 'exchange' && f.currency === f.toCurrency) problems.push('اختر عملتين مختلفتين');
+  if (f.mode === 'journal' && f.dAcc && f.dAcc === f.cAcc && f.dCur === f.cCur) problems.push('اختر حسابين مختلفين');
 
-  const manager = can.deleteRecords(role);
-  // المصارفة لا تُعتمد إلا بتأكيد الإدارة (الإدارة ونائب المدير)
-  const needsManager = f.mode === 'exchange' && !manager;
-  const rateText = (() => {
-    const a = Number(f.amount) || 0;
-    const b = Number(f.toAmount) || 0;
-    if (!a || !b) return '';
-    return b >= a
-      ? `سعر الصرف: 1 ${CURRENCY_LABEL[f.currency]} = ${num(b / a)} ${CURRENCY_LABEL[f.toCurrency]}`
-      : `سعر الصرف: 1 ${CURRENCY_LABEL[f.toCurrency]} = ${num(a / b)} ${CURRENCY_LABEL[f.currency]}`;
-  })();
+  const impliedRate =
+    f.mode === 'journal' && f.dCur !== f.cCur && Number(f.dAmt) > 0 && cAmt > 0
+      ? (() => {
+          const a = Number(f.dAmt);
+          return cAmt >= a ? `1 ${CURRENCY_LABEL[f.dCur]} = ${num(cAmt / a)} ${CURRENCY_LABEL[f.cCur]}` : `1 ${CURRENCY_LABEL[f.cCur]} = ${num(a / cAmt)} ${CURRENCY_LABEL[f.dCur]}`;
+        })()
+      : '';
+
+  /** موازنة القيد المزدوج: يُضبط معادل السطر الأخير ليمتص الفرق الناتج عن أسعار الصرف */
+  const balanceLast = () => {
+    const ls = f.lines.map((l) => ({ ...l, base: lineBase(l, f.date) }));
+    const last = ls[ls.length - 1];
+    const d = imbalance(ls, f.date);
+    last.base = r2(Math.abs((last.base || 0) + (last.credit ? d : -d)));
+    set({ lines: ls });
+  };
 
   const submit = async (status: 'posted' | 'draft') => {
     if (problems.length) return toast(problems[0], true);
     if (needsManager) status = 'draft';
     setBusy(true);
     try {
+      const type: EntryType = exchange && (f.mode === 'journal' || f.mode === 'compound') ? 'exchange' : f.mode;
       const draft = {
-        type: f.mode as EntryType,
+        type,
         date: f.date,
         lines,
         cashAccount: f.mode === 'receipt' || f.mode === 'payment' ? f.cash : undefined,
         person: f.person.trim() || undefined,
-        notes:
-          (f.mode === 'exchange' && rateText && !f.notes.includes('سعر الصرف') ? `${rateText}${f.notes.trim() ? ' - ' + f.notes.trim() : ''}` : f.notes.trim()) ||
-          undefined,
+        notes: (exchange && impliedRate && !f.notes.includes('سعر الصرف') ? `سعر الصرف: ${impliedRate}${f.notes.trim() ? ' - ' + f.notes.trim() : ''}` : f.notes.trim()) || undefined,
         ref: f.ref.trim() || undefined,
         source: entry?.source || ('manual' as const),
         status,
@@ -138,8 +149,8 @@ export default function EntryForm({
         await notify(
           { id: profile!.id, name: profile!.name },
           'finance',
-          needsManager ? 'طلب مصارفة بانتظار تأكيد الإدارة' : 'مسودة جديدة من الوكيل الذكي',
-          `${num(Number(f.amount) || 0)} ${CURRENCY_LABEL[f.currency]}${needsManager ? ` ← ${num(Number(f.toAmount) || 0)} ${CURRENCY_LABEL[f.toCurrency]} · ${rateText}` : ''}`,
+          needsManager ? 'مصارفة بانتظار تأكيد الإدارة' : 'مسودة جديدة من الوكيل الذكي',
+          `${num(lines[0]?.debit || 0)} ${CURRENCY_LABEL[lines[0]?.currency || 'SAR']}${impliedRate ? ` · ${impliedRate}` : ''}`,
           { link: 'finance', roles: needsManager ? ['admin', 'deputy'] : ['admin', 'deputy', 'accountant'] }
         );
       }
@@ -154,10 +165,11 @@ export default function EntryForm({
 
   const approve = async () => {
     if (!entry) return;
+    if (entry.cashAccount && isPendingCash(entry.cashAccount) && !approveCash) return toast('اختر الصندوق الذي سقط فيه المبلغ', true);
     setBusy(true);
     try {
-      await approveEntry(entry.id, profile!.name);
-      toast('تم الاعتماد');
+      await approveEntry(entry.id, profile!.name, approveCash && approveCash !== entry.cashAccount ? { cashAccount: approveCash } : undefined);
+      toast('تم التثبيت');
       onClose();
     } catch (e) {
       toast(errorText(e), true);
@@ -197,7 +209,9 @@ export default function EntryForm({
     ).catch((e) => toast(errorText(e), true));
 
   const title = entry ? `${TYPE_LABEL[entry.type]}${entry.number ? ` رقم ${entry.number}` : ''}` : 'إضافة سند / قيد';
-  const cashList = accounts.cash.filter((a) => a.active || [f.cash, f.toCash].includes(a.id));
+  const boxes = accounts.cash.filter((a) => a.active || [f.cash].includes(a.id));
+  const leaves = accounts.leaves.filter((a) => a.active);
+  const canApprove = entry?.status === 'draft' && can.postEntries(role) && (entry.type !== 'exchange' || manager);
 
   return (
     <Modal
@@ -206,18 +220,18 @@ export default function EntryForm({
       wide
       footer={
         <>
-          {entry && can.deleteRecords(role) && entry.source !== 'archive' && (
+          {entry && can.deleteRecords(role) && entry.source !== 'archive' && !linked && (
             <Button variant="danger" onClick={remove} className="ml-auto">حذف</Button>
           )}
           {entry && (entry.type === 'receipt' || entry.type === 'payment') && (
             <Button variant="outline" onClick={printReceipt}>{entry.type === 'payment' ? 'سند صرف PDF' : 'سند قبض PDF'}</Button>
           )}
-          {entry?.status === 'draft' && can.postEntries(role) && (entry.type !== 'exchange' || manager) && (
-            <Button variant="dark" onClick={approve} busy={busy}>{entry.type === 'exchange' ? 'تأكيد المصارفة' : 'اعتماد'}</Button>
+          {canApprove && (
+            <Button variant="dark" onClick={approve} busy={busy}>{entry!.type === 'exchange' ? 'تأكيد المصارفة' : 'تثبيت'}</Button>
           )}
           {canEdit && (
             <>
-              {!isAgent && <Button variant="outline" onClick={() => submit('draft')} busy={busy}>حفظ كمسودة</Button>}
+              {!isAgent && !needsManager && <Button variant="outline" onClick={() => submit('draft')} busy={busy}>حفظ كمسودة</Button>}
               <Button onClick={() => submit(isAgent ? 'draft' : 'posted')} busy={busy}>
                 {isAgent ? 'حفظ كمسودة' : needsManager ? 'إرسال لتأكيد الإدارة' : 'حفظ واعتماد'}
               </Button>
@@ -228,9 +242,9 @@ export default function EntryForm({
     >
       {entry && (
         <div className="mb-4 flex flex-wrap gap-2 text-sm">
-          <Badge tone={entry.status === 'draft' ? 'amber' : 'green'}>{entry.status === 'draft' ? 'مسودة' : 'معتمد'}</Badge>
+          <Badge tone={entry.status === 'draft' ? 'amber' : 'green'}>{entry.status === 'draft' ? 'بانتظار التثبيت' : 'معتمد'}</Badge>
           <Badge>{SOURCE_LABEL[entry.source]}</Badge>
-          <span className="text-muted">بواسطة {entry.by}{entry.approvedBy ? ` · اعتمده ${entry.approvedBy}` : ''}</span>
+          <span className="text-muted">بواسطة {entry.by}{entry.approvedBy ? ` · ثبّته ${entry.approvedBy}` : ''}</span>
           {entry.archiveSAR !== undefined && <span className="text-muted">· القيمة في النظام السابق {num(entry.archiveSAR)} ر.س</span>}
         </div>
       )}
@@ -238,21 +252,25 @@ export default function EntryForm({
         <p className="mb-4 rounded-lg bg-paper p-3 text-sm text-ink-2">
           {entry!.source === 'archive'
             ? 'قيد من أرشيف النظام السابق: للعرض فقط.'
-            : 'هذا السند مرتبط بدفعة دورة أو بيع منتج، ويُعدل أو يُحذف من مكان الدفعة نفسها حتى لا يختلف عنها.'}
+            : 'هذا السند مرتبط بدفعة دورة أو بيع أو خدمة، ويُعدل أو يُحذف من مكانه الأصلي حتى لا يختلف عنه. يمكنك تثبيته هنا.'}
         </p>
+      )}
+      {canApprove && entry?.cashAccount && (
+        <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3">
+          <Field label={isPendingCash(entry.cashAccount) ? 'المبلغ معلق: اختر الصندوق الذي سقط فيه قبل التثبيت' : 'الصندوق (يمكن تغييره قبل التثبيت)'}>
+            <AccountPicker value={approveCash} onChange={setApproveCash} accounts={boxes} placeholder="اختر الصندوق" />
+          </Field>
+        </div>
       )}
 
       {!entry && (
-        <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
+        <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
           {MODES.map((m) => (
             <button
               key={m.key}
               onClick={() => set({ mode: m.key })}
               title={m.hint}
-              className={cx(
-                'h-10 rounded-lg border text-sm font-bold',
-                f.mode === m.key ? 'border-brand bg-brand text-white' : 'border-line bg-white text-ink-2'
-              )}
+              className={cx('h-10 rounded-lg border text-sm font-bold', f.mode === m.key ? 'border-brand bg-brand text-white' : 'border-line bg-white text-ink-2')}
             >
               {m.label}
             </button>
@@ -275,83 +293,77 @@ export default function EntryForm({
 
         {(f.mode === 'receipt' || f.mode === 'payment') && (
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={f.mode === 'receipt' ? 'إلى الصندوق / المصرف' : 'من الصندوق / المصرف'}>
-              <AccountPicker value={f.cash} onChange={(v) => set({ cash: v })} accounts={cashList} />
+            <Field label={f.mode === 'receipt' ? 'إلى الصندوق' : 'من الصندوق'}>
+              <AccountPicker value={f.cash} onChange={(v) => set({ cash: v })} accounts={boxes} />
             </Field>
             <Field label={f.mode === 'receipt' ? 'الحساب المقابل (مصدر المبلغ)' : 'الحساب المقابل (نوع المصروف)'}>
-              <AccountPicker value={f.counter} onChange={(v) => set({ counter: v })} accounts={accounts.leaves.filter((a) => a.active)} />
+              <AccountPicker value={f.counter} onChange={(v) => set({ counter: v })} accounts={leaves} />
             </Field>
             <Field label="المبلغ">
               <Input type="number" min={0} value={f.amount} onChange={(e) => set({ amount: Number(e.target.value) })} />
             </Field>
-            <Field label="العملة">
+            <Field label="العملة" hint={f.currency !== 'SAR' ? `يسقط بالسعودي: ≈ ${num(toBase(Number(f.amount) || 0, f.currency, f.date))} ر.س (${rateText(f.currency, f.date)})` : undefined}>
               <CurrencySelect value={f.currency} onChange={(c) => set({ currency: c })} />
             </Field>
-          </div>
-        )}
-
-        {f.mode === 'transfer' && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="من">
-              <AccountPicker value={f.cash} onChange={(v) => set({ cash: v })} accounts={cashList} />
-            </Field>
-            <Field label="إلى">
-              <AccountPicker value={f.toCash} onChange={(v) => set({ toCash: v })} accounts={cashList} />
-            </Field>
-            <Field label="المبلغ">
-              <Input type="number" min={0} value={f.amount} onChange={(e) => set({ amount: Number(e.target.value) })} />
-            </Field>
-            <Field label="العملة">
-              <CurrencySelect value={f.currency} onChange={(c) => set({ currency: c })} />
-            </Field>
-          </div>
-        )}
-
-        {f.mode === 'exchange' && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-3 rounded-lg border border-line p-3">
-              <div className="font-bold">المبلغ المباع (الصادر)</div>
-              <AccountPicker value={f.cash} onChange={(v) => set({ cash: v })} accounts={cashList} />
-              <div className="grid grid-cols-2 gap-2">
-                <Input type="number" min={0} value={f.amount} onChange={(e) => set({ amount: Number(e.target.value) })} />
-                <CurrencySelect value={f.currency} onChange={(c) => set({ currency: c })} />
-              </div>
-            </div>
-            <div className="space-y-3 rounded-lg border border-line p-3">
-              <div className="font-bold">المبلغ المستلم (الوارد)</div>
-              <AccountPicker value={f.toCash} onChange={(v) => set({ toCash: v })} accounts={cashList} />
-              <div className="grid grid-cols-2 gap-2">
-                <Input type="number" min={0} value={f.toAmount} onChange={(e) => set({ toAmount: Number(e.target.value) })} />
-                <CurrencySelect value={f.toCurrency} onChange={(c) => set({ toCurrency: c })} />
-              </div>
-            </div>
-            {rateText && <p className="font-bold text-brand-dark sm:col-span-2">{rateText}</p>}
-            <p className="text-sm text-muted sm:col-span-2">
-              يُوازن القيد تلقائيا عبر حساب وسيط الصرافة.{' '}
-              {needsManager && <b className="text-amber-700">المصارفة تُرسل للإدارة للتأكيد قبل اعتمادها.</b>}
-            </p>
           </div>
         )}
 
         {f.mode === 'journal' && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-3 rounded-lg border border-line p-3">
+              <div className="font-bold text-emerald-700">الطرف المدين</div>
+              <AccountPicker value={f.dAcc} onChange={(v) => set({ dAcc: v })} accounts={leaves} />
+              <div className="grid grid-cols-2 gap-2">
+                <Input type="number" min={0} value={f.dAmt} onChange={(e) => set({ dAmt: Number(e.target.value) })} />
+                <CurrencySelect value={f.dCur} onChange={(c) => set({ dCur: c, cManual: false })} />
+              </div>
+            </div>
+            <div className="space-y-3 rounded-lg border border-line p-3">
+              <div className="font-bold text-amber-700">الطرف الدائن</div>
+              <AccountPicker value={f.cAcc} onChange={(v) => set({ cAcc: v })} accounts={leaves} />
+              <div className="grid grid-cols-2 gap-2">
+                <Input
+                  type="number"
+                  min={0}
+                  value={f.cCur === f.dCur ? cAmt : f.cManual ? f.cAmt : cAmtAuto}
+                  disabled={f.cCur === f.dCur}
+                  onChange={(e) => set({ cAmt: Number(e.target.value), cManual: true })}
+                />
+                <CurrencySelect value={f.cCur} onChange={(c) => set({ cCur: c, cManual: false })} />
+              </div>
+            </div>
+            <p className="text-sm text-muted sm:col-span-2">
+              المعادل بالسعودي: <b>{num(simpleBase)} ر.س</b>
+              {f.dCur !== f.cCur && (
+                <>
+                  {' '}· يُحسب الطرف الدائن تلقائيا بسعر دليل العملات ({rateText(f.dCur !== 'SAR' ? f.dCur : f.cCur, f.date)})، ويمكن تعديله بالمبلغ الفعلي
+                  {impliedRate && <b className="mr-1 text-brand-dark">· السعر الفعلي: {impliedRate}</b>}
+                </>
+              )}
+            </p>
+            {exchange && (
+              <p className="rounded-lg bg-amber-50 p-2 text-sm font-bold text-amber-800 sm:col-span-2">
+                هذا القيد مصارفة (صندوق بعملتين){needsManager ? '، ويُرسل لتأكيد الإدارة قبل اعتماده.' : '.'}
+              </p>
+            )}
+          </div>
+        )}
+
+        {f.mode === 'compound' && (
           <div className="space-y-2">
             {f.lines.map((l, i) => (
               <div key={i} className="grid grid-cols-12 gap-2">
                 <div className="col-span-12 sm:col-span-5">
-                  <AccountPicker
-                    value={l.account}
-                    onChange={(v) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, account: v } : x)) })}
-                    accounts={accounts.leaves}
-                  />
+                  <AccountPicker value={l.account} onChange={(v) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, account: v } : x)) })} accounts={leaves} />
                 </div>
                 <div className="col-span-4 sm:col-span-2">
-                  <CurrencySelect value={l.currency} onChange={(c) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, currency: c } : x)) })} />
+                  <CurrencySelect value={l.currency} onChange={(c) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, currency: c, base: undefined } : x)) })} />
                 </div>
                 <div className="col-span-3 sm:col-span-2">
-                  <Input type="number" placeholder="مدين" value={l.debit || ''} onChange={(e) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, debit: Number(e.target.value), credit: 0 } : x)) })} />
+                  <Input type="number" placeholder="مدين" value={l.debit || ''} onChange={(e) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, debit: Number(e.target.value), credit: 0, base: undefined } : x)) })} />
                 </div>
                 <div className="col-span-3 sm:col-span-2">
-                  <Input type="number" placeholder="دائن" value={l.credit || ''} onChange={(e) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, credit: Number(e.target.value), debit: 0 } : x)) })} />
+                  <Input type="number" placeholder="دائن" value={l.credit || ''} onChange={(e) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, credit: Number(e.target.value), debit: 0, base: undefined } : x)) })} />
                 </div>
                 <button
                   type="button"
@@ -364,7 +376,12 @@ export default function EntryForm({
               </div>
             ))}
             {canEdit && (
-              <Button size="sm" variant="ghost" onClick={() => set({ lines: [...f.lines, emptyLine(f.lines[0]?.currency)] })}>إضافة سطر</Button>
+              <div className="flex gap-2">
+                <Button size="sm" variant="ghost" onClick={() => set({ lines: [...f.lines, emptyLine(f.lines[0]?.currency)] })}>إضافة سطر</Button>
+                {Math.abs(diff) >= 0.01 && Math.abs(diff) < 50 && (
+                  <Button size="sm" variant="outline" onClick={balanceLast}>موازنة فرق الصرف على السطر الأخير ({num(diff)} ر.س)</Button>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -376,15 +393,15 @@ export default function EntryForm({
 
       {/* معاينة القيد المحاسبي */}
       <div className="mt-4 rounded-lg border border-line">
-        <div className="border-b border-line bg-paper/60 px-3 py-2 text-sm font-bold text-muted">القيد المحاسبي</div>
+        <div className="border-b border-line bg-paper/60 px-3 py-2 text-sm font-bold text-muted">القيد المحاسبي (العملة الأصلية والمعادل بالسعودي)</div>
         <table className="w-full text-right text-sm">
           <tbody className="divide-y divide-line">
             {lines.map((l, i) => (
               <tr key={i}>
                 <td className="px-3 py-1.5">{l.account ? `${l.account} - ${accounts.names[l.account] || l.accountName}` : <span className="text-muted">—</span>}</td>
-                <td className="px-3 py-1.5 text-emerald-700">{l.debit ? `مدين ${num(l.debit)}` : ''}</td>
-                <td className="px-3 py-1.5 text-amber-700">{l.credit ? `دائن ${num(l.credit)}` : ''}</td>
-                <td className="px-3 py-1.5 text-muted">{CURRENCY_LABEL[l.currency]}</td>
+                <td className="px-3 py-1.5 text-emerald-700">{l.debit ? `مدين ${num(l.debit)} ${CURRENCY_LABEL[l.currency]}` : ''}</td>
+                <td className="px-3 py-1.5 text-amber-700">{l.credit ? `دائن ${num(l.credit)} ${CURRENCY_LABEL[l.currency]}` : ''}</td>
+                <td className="px-3 py-1.5 text-muted">≈ {num(lineBase(l, f.date))} ر.س</td>
               </tr>
             ))}
           </tbody>
@@ -393,7 +410,7 @@ export default function EntryForm({
         {entry && <div className="border-t border-line px-3 py-2 text-xs text-muted">التاريخ {fmtDate(entry.date)}</div>}
       </div>
       {isAgent && (
-        <p className="mt-3 text-sm text-muted">يُحفظ كل ما تدخله كمسودة باسم "ذكاء اصطناعي" ولا يدخل في الأرصدة حتى يعتمده المحاسب أو الإدارة.</p>
+        <p className="mt-3 text-sm text-muted">يُحفظ كل ما تدخله كمسودة باسم "ذكاء اصطناعي" ولا يدخل في الأرصدة حتى يثبته المحاسب أو الإدارة.</p>
       )}
     </Modal>
   );

@@ -1,22 +1,23 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useAuth } from '../../lib/auth';
 import { can } from '../../lib/roles';
 import { useSettings } from '../../lib/hooks';
 import { useAccountEntries, useBalances, useDrafts, useFinAccounts, useFinMonths, useMonthEntries, useYearEntries } from '../../lib/finHooks';
-import { FIN_CURRENCIES, KIND_LABEL, SOURCE_LABEL, TYPE_LABEL, kindOf, monthName, natural, rollUp } from '../../lib/finance';
+import { BASE_KEY, KIND_LABEL, SOURCE_LABEL, TYPE_LABEL, baseOf, finCurrencies, kindOf, lineBase, monthName, natural, rollUp } from '../../lib/finance';
 import { lockMonth, saveFinAccount, unlockMonth, ensureBaseAccounts } from '../../lib/finApi';
-import { CURRENCY_LABEL, fmtDate, normalize, num, today } from '../../lib/format';
+import { CURRENCY_LABEL, CURRENCY_NAME, fmtDate, normalize, num, today } from '../../lib/format';
 import { exportExcel, exportPdf, type Report } from '../../lib/exporter';
 import type { FinAccount, FinCurrency, FinEntry } from '../../lib/types';
 import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Select, Table, Tabs, Td, cx, errorText, toast } from '../../ui';
-import { AccountPicker, Amounts, CurrencySelect, FIRST_MONTH, MonthSelect, monthsBetween, thisMonth } from './common';
+import { AccountPicker, Amounts, FIRST_MONTH, MonthSelect, monthsBetween, thisMonth } from './common';
 import EntryForm from './EntryForm';
 import BankImport from './BankImport';
 import Migration from './Migration';
 import Debts from './Debts';
+import Confirm from './Confirm';
 import BackupPanel from '../BackupPanel';
 
-type Tab = 'summary' | 'entries' | 'debts' | 'statement' | 'chart' | 'import' | 'months' | 'migration';
+type Tab = 'summary' | 'confirm' | 'entries' | 'debts' | 'statement' | 'chart' | 'import' | 'months' | 'migration';
 
 export default function Finance() {
   const { profile } = useAuth();
@@ -27,7 +28,8 @@ export default function Finance() {
 
   const tabs: { key: Tab; label: string }[] = [
     { key: 'summary', label: 'الملخص المالي' },
-    { key: 'entries', label: `السندات والقيود${drafts.data.length ? ` (${drafts.data.length} مسودة)` : ''}` },
+    { key: 'confirm', label: `بانتظار التثبيت${drafts.data.length ? ` (${drafts.data.length})` : ''}` },
+    { key: 'entries', label: 'السندات والقيود' },
     { key: 'debts', label: 'الديون' },
     { key: 'statement', label: 'كشف حساب' },
     { key: 'chart', label: 'دليل الحسابات' },
@@ -40,7 +42,7 @@ export default function Finance() {
 
   return (
     <>
-      <PageHeader title="المالية" subtitle="الصناديق والمصارف، السندات، كشوف الحسابات، والتقارير بكل عملة على حدة" />
+      <PageHeader title="المالية" subtitle="الصناديق، السندات والقيود، كشوف الحسابات، والتقارير بالمعادل السعودي (العملة الأساسية)" />
       {empty && tab !== 'migration' ? (
         <Card className="p-6">
           <p className="font-bold">لم يُهيأ دليل الحسابات بعد.</p>
@@ -62,6 +64,7 @@ export default function Finance() {
         <>
           <Tabs value={tab} onChange={setTab} items={tabs} />
           {tab === 'summary' && <Summary accounts={accounts} />}
+          {tab === 'confirm' && <Confirm accounts={accounts} drafts={drafts.data} />}
           {tab === 'entries' && <Entries accounts={accounts} drafts={drafts.data} />}
           {tab === 'debts' && <Debts accounts={accounts} />}
           {tab === 'statement' && <Statement accounts={accounts} />}
@@ -81,32 +84,34 @@ type Accs = ReturnType<typeof useFinAccounts>;
 /* ===================== الملخص ===================== */
 
 const isCashAcc = (id: string, map: Accs['map']) => !!map.get(id)?.cash;
+type Money = Record<string, number>;
+const r2 = (n: number) => Math.round(n * 100) / 100;
 
+/**
+ * إجماليات فترة: الواردات والصادرات النقدية (بكل عملة + المعادل بالسعودي تحت BASE_KEY)،
+ * والإيرادات والمصروفات بالمعادل السعودي، وتفصيلها لكل حساب.
+ */
 export function periodTotals(entries: FinEntry[], map: Accs['map']) {
-  const t = {
-    inflow: {} as Partial<Record<FinCurrency, number>>,
-    outflow: {} as Partial<Record<FinCurrency, number>>,
-    revenue: {} as Partial<Record<FinCurrency, number>>,
-    expense: {} as Partial<Record<FinCurrency, number>>,
-    byAccount: {} as Record<string, Partial<Record<FinCurrency, number>>>,
-  };
-  const add = (o: Partial<Record<FinCurrency, number>>, c: FinCurrency, v: number) => (o[c] = Math.round(((o[c] || 0) + v) * 100) / 100);
+  const t = { inflow: {} as Money, outflow: {} as Money, revenue: {} as Money, expense: {} as Money, byAccount: {} as Record<string, Money> };
+  const add = (o: Money, c: string, v: number) => (o[c] = r2((o[c] || 0) + v));
   for (const e of entries) {
     if (e.status !== 'posted') continue;
-    const internal = e.type === 'transfer' || e.type === 'exchange' || e.type === 'opening';
+    // الحركة بين الصناديق نفسها (تحويل/مصارفة/افتتاحي) ليست واردا ولا صادرا
+    const internal = e.type === 'transfer' || e.type === 'exchange' || e.type === 'opening' || e.lines.every((l) => isCashAcc(l.account, map));
     for (const l of e.lines) {
       const k = kindOf(l.account);
+      const b = lineBase(l, e.date);
       if (!internal && isCashAcc(l.account, map)) {
-        if (l.debit) add(t.inflow, l.currency, l.debit);
-        if (l.credit) add(t.outflow, l.currency, l.credit);
+        if (l.debit) (add(t.inflow, l.currency, l.debit), add(t.inflow, BASE_KEY, b));
+        if (l.credit) (add(t.outflow, l.currency, l.credit), add(t.outflow, BASE_KEY, b));
       }
-      if (k === 'revenue') {
-        add(t.revenue, l.currency, l.credit - l.debit);
-        add((t.byAccount[l.account] ||= {}), l.currency, l.credit - l.debit);
-      }
-      if (k === 'expense') {
-        add(t.expense, l.currency, l.debit - l.credit);
-        add((t.byAccount[l.account] ||= {}), l.currency, l.debit - l.credit);
+      if (k === 'revenue' || k === 'expense') {
+        const sign = (k === 'revenue') === !!l.credit ? 1 : -1;
+        const target = k === 'revenue' ? t.revenue : t.expense;
+        add(target, BASE_KEY, sign * b);
+        const acc = (t.byAccount[l.account] ||= {});
+        add(acc, BASE_KEY, sign * b);
+        add(acc, l.currency, sign * (l.debit || l.credit));
       }
     }
   }
@@ -114,44 +119,53 @@ export function periodTotals(entries: FinEntry[], map: Accs['map']) {
 }
 
 function Summary({ accounts }: { accounts: Accs }) {
+  const { profile } = useAuth();
   const settings = useSettings();
   const [mode, setMode] = useState<'month' | 'year'>('month');
   const [month, setMonth] = useState(thisMonth());
   const [year, setYear] = useState(today().slice(0, 4));
+  const [newBox, setNewBox] = useState(false);
   const monthQ = useMonthEntries(month, mode === 'month');
   const yearQ = useYearEntries(year, mode === 'year');
   const entries = mode === 'month' ? monthQ.data : yearQ.data;
   const loading = mode === 'month' ? monthQ.loading : yearQ.loading;
   const { balances, loading: bLoading } = useBalances();
   const t = useMemo(() => periodTotals(entries, accounts.map), [entries, accounts.map]);
-  const cur = FIN_CURRENCIES.filter((c) => [t.inflow, t.outflow, t.revenue, t.expense].some((o) => Math.abs(o[c] || 0) > 0.004));
+  const cur = finCurrencies().filter((c) => [t.inflow, t.outflow].some((o) => Math.abs(o[c] || 0) > 0.004));
   const period = mode === 'month' ? monthName(month) : `سنة ${year}`;
-  const sub = (a: Partial<Record<FinCurrency, number>>, b: Partial<Record<FinCurrency, number>>) =>
-    Object.fromEntries(FIN_CURRENCIES.map((c) => [c, Math.round(((a[c] || 0) - (b[c] || 0)) * 100) / 100]));
+  const sub = (a: Money, b: Money) => Object.fromEntries([...finCurrencies(), BASE_KEY].map((c) => [c, r2((a[c] || 0) - (b[c] || 0))]));
   const net = sub(t.inflow, t.outflow);
-  const profit = sub(t.revenue, t.expense);
+  const profit = { [BASE_KEY]: r2((t.revenue[BASE_KEY] || 0) - (t.expense[BASE_KEY] || 0)) };
   const cashAccs = accounts.cash.filter((a) => a.active || Object.values(balances[a.id] || {}).some((v) => Math.abs(v || 0) > 0.004));
+  const balCur = finCurrencies().filter((c) => cashAccs.some((a) => Math.abs(balances[a.id]?.[c] || 0) > 0.004));
   const plAccounts = Object.keys(t.byAccount).sort();
+  const totalBase = r2(cashAccs.reduce((s2, a) => s2 + baseOf(balances[a.id]), 0));
 
   const report = (): Report => {
-    const cols = FIN_CURRENCIES;
-    const row = (label: string, o: Partial<Record<FinCurrency, number>>) => [label, ...cols.map((c) => o[c] || 0)];
+    const cols = [...cur, BASE_KEY];
+    const head = (c: string) => (c === BASE_KEY ? 'المعادل ر.س' : CURRENCY_LABEL[c]);
+    const row = (label: string, o: Money, baseOnly = false) => [label, ...cols.map((c) => (baseOnly && c !== BASE_KEY ? '' : o[c] || 0))];
     return {
       title: `الملخص المالي - ${period}`,
-      headers: ['البند', ...cols.map((c) => CURRENCY_LABEL[c])],
+      info: [['العملة الأساسية', 'الريال السعودي (المعادل بسعر يوم كل قيد)']],
+      headers: ['البند', ...cols.map(head)],
       rows: [
         row('إجمالي الواردات (مقبوضات)', t.inflow),
         row('إجمالي الصادرات (مدفوعات)', t.outflow),
         row('صافي الحركة النقدية', net),
-        row('الإيرادات', t.revenue),
-        row('المصروفات', t.expense),
-        row('صافي الربح', profit),
-        ...plAccounts.map((id) => row(`${kindOf(id) === 'revenue' ? 'إيراد' : 'مصروف'}: ${accounts.names[id] || id}`, t.byAccount[id])),
-        ...cashAccs.map((a) => row(`الرصيد الحالي: ${a.name}`, balances[a.id] || {})),
+        row('الإيرادات', t.revenue, true),
+        row('المصروفات', t.expense, true),
+        row('صافي الربح', profit, true),
+        ...plAccounts.map((id) => row(`${kindOf(id) === 'revenue' ? 'إيراد' : 'مصروف'}: ${accounts.names[id] || id}`, t.byAccount[id], true)),
+        ...cashAccs.map((a) => row(`الرصيد الحالي: ${a.name}`, { ...(balances[a.id] || {}), [BASE_KEY]: baseOf(balances[a.id]) })),
       ],
       filename: `الملخص_المالي_${mode === 'month' ? month : year}`,
     };
   };
+
+  const cell = (v: number | undefined, cls = '') => (
+    <Td className={cx('ltr text-right', cls, (v || 0) < 0 && 'text-red-700')}>{v ? num(v) : <span className="text-muted">—</span>}</Td>
+  );
 
   return (
     <div className="space-y-4">
@@ -174,28 +188,29 @@ function Summary({ accounts }: { accounts: Accs }) {
       </div>
 
       <Card>
-        <div className="border-b border-line p-4 font-extrabold">{period}</div>
+        <div className="border-b border-line p-4 font-extrabold">
+          {period} <span className="text-sm font-normal text-muted">· الإيرادات والمصروفات بالمعادل السعودي</span>
+        </div>
         {loading ? (
           <Empty>جار التحميل…</Empty>
-        ) : !cur.length ? (
-          <Empty>لا توجد حركات في هذه الفترة.</Empty>
+        ) : !entries.some((e) => e.status === 'posted') ? (
+          <Empty>لا توجد حركات معتمدة في هذه الفترة.</Empty>
         ) : (
-          <Table head={['', ...cur.map((c) => CURRENCY_LABEL[c])]}>
-            {[
-              ['إجمالي الواردات', t.inflow, 'text-emerald-700'],
-              ['إجمالي الصادرات', t.outflow, 'text-red-700'],
-              ['صافي الحركة النقدية', net, 'font-extrabold'],
-              ['الإيرادات', t.revenue, ''],
-              ['المصروفات', t.expense, ''],
-              ['صافي الربح', profit, 'font-extrabold'],
-            ].map(([label, o, cls]) => (
-              <tr key={label as string}>
-                <Td className="font-bold">{label as string}</Td>
-                {cur.map((c) => (
-                  <Td key={c} className={cx('ltr text-right', cls as string, ((o as any)[c] || 0) < 0 && 'text-red-700')}>
-                    {num((o as any)[c] || 0)}
-                  </Td>
-                ))}
+          <Table head={['', ...cur.map((c) => CURRENCY_LABEL[c]), 'المعادل ر.س']}>
+            {(
+              [
+                ['إجمالي الواردات', t.inflow, 'text-emerald-700', false],
+                ['إجمالي الصادرات', t.outflow, 'text-red-700', false],
+                ['صافي الحركة النقدية', net, 'font-extrabold', false],
+                ['الإيرادات', t.revenue, '', true],
+                ['المصروفات', t.expense, '', true],
+                ['صافي الربح', profit, 'font-extrabold', true],
+              ] as [string, Money, string, boolean][]
+            ).map(([label, o, cls, baseOnly]) => (
+              <tr key={label}>
+                <Td className="font-bold">{label}</Td>
+                {cur.map((c) => (baseOnly ? <Td key={c} className="text-muted">—</Td> : <Fragment key={c}>{cell(o[c], cls)}</Fragment>))}
+                {cell(o[BASE_KEY], cx('font-bold', cls))}
               </tr>
             ))}
           </Table>
@@ -203,24 +218,24 @@ function Summary({ accounts }: { accounts: Accs }) {
       </Card>
 
       <Card>
-        <div className="border-b border-line p-4 font-extrabold">أرصدة الصناديق والمصارف الحالية</div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line p-4">
+          <div className="font-extrabold">
+            أرصدة الصناديق الحالية <span className="text-sm font-normal text-muted">· الإجمالي ≈ {num(totalBase)} ر.س</span>
+          </div>
+          {can.postEntries(profile?.role) && <Button size="sm" variant="outline" onClick={() => setNewBox(true)}>إضافة صندوق</Button>}
+        </div>
         {bLoading ? (
           <Empty>جار الحساب…</Empty>
         ) : (
-          <Table head={['الحساب', ...FIN_CURRENCIES.map((c) => CURRENCY_LABEL[c])]}>
+          <Table head={['الصندوق', ...balCur.map((c) => CURRENCY_LABEL[c]), 'المعادل ر.س']}>
             {cashAccs.map((a) => (
               <tr key={a.id}>
-                <Td className="font-bold">
-                  {a.name} {!a.active && <Badge>أرشيف</Badge>}
+                <Td>
+                  <div className="font-bold">{a.name} {!a.active && <Badge>موقوف</Badge>}</div>
+                  {a.note && <div className="text-xs text-muted">{a.note}</div>}
                 </Td>
-                {FIN_CURRENCIES.map((c) => {
-                  const v = balances[a.id]?.[c] || 0;
-                  return (
-                    <Td key={c} className={cx('ltr text-right', v < 0 && 'text-red-700')}>
-                      {Math.abs(v) > 0.004 ? num(v) : <span className="text-muted">—</span>}
-                    </Td>
-                  );
-                })}
+                {balCur.map((c) => <Fragment key={c}>{cell(balances[a.id]?.[c])}</Fragment>)}
+                {cell(baseOf(balances[a.id]), 'font-bold')}
               </tr>
             ))}
           </Table>
@@ -230,19 +245,34 @@ function Summary({ accounts }: { accounts: Accs }) {
       {plAccounts.length > 0 && (
         <Card>
           <div className="border-b border-line p-4 font-extrabold">تفصيل الإيرادات والمصروفات - {period}</div>
-          <Table head={['الحساب', 'النوع', 'المبلغ']}>
+          <Table head={['الحساب', 'النوع', 'المعادل ر.س', 'بالعملات الأصلية']}>
             {plAccounts.map((id) => (
               <tr key={id}>
                 <Td>{id} - {accounts.names[id]}</Td>
                 <Td>{kindOf(id) === 'revenue' ? <Badge tone="green">إيراد</Badge> : <Badge tone="amber">مصروف</Badge>}</Td>
-                <Td><Amounts v={t.byAccount[id]} /></Td>
+                {cell(t.byAccount[id][BASE_KEY], 'font-bold')}
+                <Td className="text-sm"><Amounts v={t.byAccount[id]} /></Td>
               </tr>
             ))}
           </Table>
         </Card>
       )}
+      {newBox && (
+        <AccountForm
+          account={null}
+          preset={{ parent: '1211', cash: 'box', number: nextBoxNumber(accounts.list), kind: 'asset', group: false, active: true, name: '' }}
+          accounts={accounts}
+          onClose={() => setNewBox(false)}
+        />
+      )}
     </div>
   );
+}
+
+/** رقم الصندوق التالي تحت مجموعة الصناديق 1211 */
+function nextBoxNumber(list: FinAccount[]) {
+  const nums = list.filter((a) => a.parent === '1211').map((a) => Number(a.number)).filter((n) => n > 1211000);
+  return String(Math.max(1211003, ...nums) + 1);
 }
 
 /* ===================== السندات والقيود ===================== */
@@ -328,9 +358,10 @@ function Entries({ accounts, drafts }: { accounts: Accs; drafts: FinEntry[] }) {
                 <Td className="max-w-[14rem] truncate text-sm">{counterpart(e, accounts.names)}</Td>
                 <Td className="whitespace-nowrap">
                   <span className="ltr">{num(e.amount)}</span> {CURRENCY_LABEL[e.currency]}
+                  {e.currency !== 'SAR' && <div className="text-xs text-muted">≈ {num(e.baseAmount ?? e.lines.filter((l) => l.debit).reduce((t2, l) => t2 + lineBase(l, e.date), 0))} ر.س</div>}
                 </Td>
                 <Td className="whitespace-nowrap">
-                  {e.status === 'draft' ? <Badge tone="amber">مسودة</Badge> : null}{' '}
+                  {e.status === 'draft' ? <Badge tone="amber">بانتظار التثبيت</Badge> : null}{' '}
                   {e.source !== 'manual' && <Badge>{SOURCE_LABEL[e.source]}</Badge>}
                 </Td>
               </tr>
@@ -348,7 +379,8 @@ function Entries({ accounts, drafts }: { accounts: Accs; drafts: FinEntry[] }) {
 function Statement({ accounts }: { accounts: Accs }) {
   const settings = useSettings();
   const [acc, setAcc] = useState(accounts.cash.find((a) => a.active)?.id || '');
-  const [currency, setCurrency] = useState<FinCurrency>('YER');
+  // BASE = كل الحركات بالمعادل السعودي، أو عملة محددة بمبالغها الأصلية
+  const [currency, setCurrency] = useState<FinCurrency>(BASE_KEY);
   const [from, setFrom] = useState(`${today().slice(0, 7)}-01`);
   const [to, setTo] = useState(today());
   const q = useAccountEntries(acc);
@@ -360,10 +392,11 @@ function Statement({ accounts }: { accounts: Accs }) {
     const posted = q.data.filter((e) => e.status === 'posted').sort((x, y) => (x.date + x.createdAt).localeCompare(y.date + y.createdAt));
     let bal = 0;
     for (const e of posted) {
-      const ls = e.lines.filter((l) => l.account === acc && l.currency === currency);
+      const isBase = currency === BASE_KEY;
+      const ls = e.lines.filter((l) => l.account === acc && (isBase || l.currency === currency));
       if (!ls.length) continue;
-      const d = ls.reduce((s, l) => s + l.debit, 0);
-      const c = ls.reduce((s, l) => s + l.credit, 0);
+      const d = ls.reduce((s, l) => s + (l.debit ? (isBase ? lineBase(l, e.date) : l.debit) : 0), 0);
+      const c = ls.reduce((s, l) => s + (l.credit ? (isBase ? lineBase(l, e.date) : l.credit) : 0), 0);
       if (e.date < from) {
         opening += d - c;
         continue;
@@ -385,7 +418,7 @@ function Statement({ accounts }: { accounts: Accs }) {
   const report = (): Report => ({
     title: `كشف حساب: ${a ? `${a.number} - ${a.name}` : ''}`,
     info: [
-      ['العملة', CURRENCY_LABEL[currency]],
+      ['العملة', currency === BASE_KEY ? 'المعادل بالريال السعودي (كل العملات)' : CURRENCY_LABEL[currency]],
       ['الفترة', `${fmtDate(from)} - ${fmtDate(to)}`],
       ['الرصيد الافتتاحي', show(rows.opening)],
       ['الرصيد الختامي', show(closing)],
@@ -413,7 +446,10 @@ function Statement({ accounts }: { accounts: Accs }) {
           <AccountPicker value={acc} onChange={setAcc} accounts={accounts.leaves} />
         </Field>
         <Field label="العملة">
-          <CurrencySelect value={currency} onChange={setCurrency} />
+          <Select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+            <option value={BASE_KEY}>المعادل بالسعودي (كل العملات)</option>
+            {finCurrencies().map((c) => <option key={c} value={c}>{CURRENCY_NAME[c]} فقط</option>)}
+          </Select>
         </Field>
         <Field label="من">
           <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
@@ -426,7 +462,7 @@ function Statement({ accounts }: { accounts: Accs }) {
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line p-3 text-sm">
           <div>
             الافتتاحي <b className="ltr">{show(rows.opening)}</b> · مدين <b>{num(totD)}</b> · دائن <b>{num(totC)}</b> · الختامي{' '}
-            <b className="ltr">{show(closing)}</b> {CURRENCY_LABEL[currency]}
+            <b className="ltr">{show(closing)}</b> {currency === BASE_KEY ? 'ر.س (معادل)' : CURRENCY_LABEL[currency]}
           </div>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" disabled={!acc} onClick={() => exportPdf(report(), settings)}>PDF</Button>
@@ -500,15 +536,14 @@ function Chart({ accounts }: { accounts: Accs }) {
 
   const report = (): Report => ({
     title: 'دليل الحسابات والأرصدة',
-    headers: ['م', 'الحساب', 'الرقم', 'النوع', 'ر.س', 'ر.ي', '$'],
+    headers: ['م', 'الحساب', 'الرقم', 'النوع', 'الرصيد (معادل ر.س)', ...finCurrencies().map((c) => CURRENCY_LABEL[c])],
     rows: shown.map((a, i) => [
       i + 1,
       `${'  '.repeat(depth(a))}${a.name}`,
       a.number,
       KIND_LABEL[a.kind],
-      natural(a.kind, rolled[a.id]?.SAR || 0),
-      natural(a.kind, rolled[a.id]?.YER || 0),
-      natural(a.kind, rolled[a.id]?.USD || 0),
+      natural(a.kind, baseOf(rolled[a.id])),
+      ...finCurrencies().map((c) => natural(a.kind, rolled[a.id]?.[c] || 0)),
     ]),
     orientation: 'landscape',
     filename: 'دليل_الحسابات',
@@ -526,7 +561,7 @@ function Chart({ accounts }: { accounts: Accs }) {
       </div>
       <Card>
         {loading && <div className="border-b border-line p-2 text-center text-xs text-muted">جار حساب الأرصدة…</div>}
-        <Table head={['الحساب', 'النوع', 'ر.س', 'ر.ي', '$', '']}>
+        <Table head={['الحساب', 'النوع', 'الرصيد (معادل ر.س)', 'بالعملات الأصلية', '']}>
           {shown.map((a) => (
             <tr key={a.id} className={cx(a.group && 'bg-paper/40')}>
               <Td>
@@ -536,14 +571,15 @@ function Chart({ accounts }: { accounts: Accs }) {
                 {a.cash && <Badge tone="blue">{a.cash === 'bank' ? 'مصرف' : 'صندوق'}</Badge>} {!a.active && <Badge>موقوف</Badge>}
               </Td>
               <Td className="text-sm text-muted">{KIND_LABEL[a.kind]}</Td>
-              {(['SAR', 'YER', 'USD'] as FinCurrency[]).map((c) => {
-                const v = natural(a.kind, rolled[a.id]?.[c] || 0);
-                return (
-                  <Td key={c} className={cx('ltr text-right text-sm', a.group && 'font-bold', v < 0 && 'text-red-700')}>
-                    {Math.abs(v) > 0.004 ? num(v) : ''}
-                  </Td>
-                );
-              })}
+              <Td className={cx('ltr text-right text-sm', a.group && 'font-bold', natural(a.kind, baseOf(rolled[a.id])) < 0 && 'text-red-700')}>
+                {Math.abs(baseOf(rolled[a.id])) > 0.004 ? num(natural(a.kind, baseOf(rolled[a.id]))) : ''}
+              </Td>
+              <Td className="text-xs text-muted">
+                {finCurrencies()
+                  .filter((c) => Math.abs(rolled[a.id]?.[c] || 0) > 0.004 && !(c === 'SAR' && Object.keys(rolled[a.id] || {}).length <= 2))
+                  .map((c) => `${num(natural(a.kind, rolled[a.id]![c]))} ${CURRENCY_LABEL[c]}`)
+                  .join(' · ')}
+              </Td>
               <Td className="text-left">
                 {can.postEntries(profile?.role) && <Button size="sm" variant="ghost" onClick={() => setForm(a)}>تعديل</Button>}
               </Td>
@@ -556,9 +592,9 @@ function Chart({ accounts }: { accounts: Accs }) {
   );
 }
 
-function AccountForm({ account, accounts, onClose }: { account: FinAccount | null; accounts: Accs; onClose: () => void }) {
+function AccountForm({ account, accounts, onClose, preset }: { account: FinAccount | null; accounts: Accs; onClose: () => void; preset?: Partial<Omit<FinAccount, 'id'>> }) {
   const [f, setF] = useState<Omit<FinAccount, 'id'>>(
-    account || { number: '', name: '', parent: null, kind: 'expense', group: false, active: true }
+    account || ({ number: '', name: '', parent: null, kind: 'expense', group: false, active: true, ...(preset || {}) } as Omit<FinAccount, 'id'>)
   );
   const [busy, setBusy] = useState(false);
   const submit = async () => {
@@ -606,11 +642,10 @@ function AccountForm({ account, accounts, onClose }: { account: FinAccount | nul
             <option value="group">حساب تجميعي</option>
           </Select>
         </Field>
-        <Field label="صندوق أو مصرف؟">
-          <Select value={f.cash || ''} onChange={(e) => setF({ ...f, cash: (e.target.value || undefined) as FinAccount['cash'] })}>
+        <Field label="هل هو صندوق؟" hint="الصناديق تظهر في السندات والأرصدة وطرق الدفع">
+          <Select value={f.cash ? 'box' : ''} onChange={(e) => setF({ ...f, cash: (e.target.value || undefined) as FinAccount['cash'] })}>
             <option value="">لا</option>
-            <option value="box">صندوق</option>
-            <option value="bank">مصرف</option>
+            <option value="box">نعم، صندوق</option>
           </Select>
         </Field>
         <Field label="الحالة">

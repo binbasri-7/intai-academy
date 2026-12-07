@@ -14,6 +14,8 @@ import Users from './views/Users';
 import SettingsView from './views/Settings';
 import AccountView from './views/Account';
 import Finance from './views/finance/Finance';
+import Currencies from './views/finance/Currencies';
+import { useCurrencySync } from './lib/finHooks';
 import Customers from './views/Customers';
 import { Bell, NotificationWatcher } from './views/Notifications';
 import { downloadBackup } from './lib/backup';
@@ -34,6 +36,7 @@ const NAV: NavItem[] = [
   { key: 'customers', label: 'العملاء', show: (r) => can.staff(r) || r === 'accountant' },
   { key: 'products', label: 'المنتجات', show: (r) => can.staff(r) || r === 'accountant' },
   { key: 'finance', label: 'المالية', show: (r) => can.accounting(r) },
+  { key: 'currencies', label: 'دليل العملات', show: (r) => can.accounting(r) },
   { key: 'users', label: 'المستخدمون', show: (r) => can.manageUsers(r) },
   { key: 'settings', label: 'الإعدادات', show: (r) => can.settings(r) },
   { key: 'account', label: 'حسابي', show: () => true },
@@ -50,6 +53,8 @@ function Splash({ text }: { text?: string }) {
 
 export default function App() {
   const { user, profile, loading, problem, logout } = useAuth();
+  // دليل العملات وأسعارها لكل الشاشات
+  useCurrencySync(!!profile);
   const route = useRoute();
   const [menu, setMenu] = useState(false);
   const [askBackup, setAskBackup] = useState(false);
@@ -114,6 +119,7 @@ export default function App() {
   else if (section === 'courses') page = route[1] ? <CourseDetail id={route[1]} /> : <Courses />;
   else if (section === 'products') page = <Products />;
   else if (section === 'finance') page = <Finance />;
+  else if (section === 'currencies') page = <Currencies />;
   else if (section === 'customers') page = <Customers id={route[1]} />;
   else if (section === 'users') page = <Users />;
   else if (section === 'settings') page = <SettingsView />;

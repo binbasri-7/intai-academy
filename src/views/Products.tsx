@@ -37,8 +37,8 @@ export default function Products() {
     return {
       title: 'كشف المبيعات',
       info: [['الإجمالي', `${money(t.SAR, 'SAR')} · ${money(t.YER, 'YER')}`]],
-      headers: ['م', 'المنتج', 'المشتري', 'الكمية', 'العملة', 'الإجمالي', 'المدفوع', 'المتبقي', 'التاريخ'],
-      rows: salesList.map((s, i) => [i + 1, s.productName, s.buyer, s.qty, CURRENCY_LABEL[s.currency], s.total, s.paid, s.total - s.paid, fmtDate(s.date)]),
+      headers: ['م', 'المنتج', 'المشتري', 'الكمية', 'العملة', 'الخصم', 'الإجمالي', 'المدفوع', 'المتبقي', 'التاريخ'],
+      rows: salesList.map((s, i) => [i + 1, s.productName, s.buyer, s.qty, CURRENCY_LABEL[s.currency], s.discount || 0, s.total, s.paid, s.total - s.paid, fmtDate(s.date)]),
       filename: 'كشف_المبيعات',
     };
   };
@@ -111,7 +111,7 @@ function SaleRow({ s, canDelete, canSell }: { s: Sale; canDelete: boolean; canSe
   const rem = s.total - s.paid;
   const settle = async () => {
     try {
-      await addSaleReceipt(s.id, rem, s.method, today(), profile?.name || '', settings);
+      await addSaleReceipt(s.id, rem, s.method, today(), profile?.name || '', settings, profile?.role);
       toast('تم تسديد المبلغ');
     } catch (e) {
       toast(errorText(e), true);
@@ -134,6 +134,8 @@ function SaleRow({ s, canDelete, canSell }: { s: Sale; canDelete: boolean; canSe
           by: s.by,
           balance: { due: s.total, paid: s.paid, remaining: s.total - s.paid },
           code: r?.entryId || s.id,
+          discount: s.discount ? { amount: s.discount, reason: s.discountReason, before: s.unitPrice * s.qty } : undefined,
+          pending: r?.pending,
         },
         settings
       );
@@ -155,7 +157,11 @@ function SaleRow({ s, canDelete, canSell }: { s: Sale; canDelete: boolean; canSe
       <Td className="font-bold">{s.productName}</Td>
       <Td>{s.buyer}</Td>
       <Td>{s.qty}</Td>
-      <Td className="whitespace-nowrap">{money(s.total, s.currency)}</Td>
+      <Td className="whitespace-nowrap">
+        {money(s.total, s.currency)}
+        {s.discount ? <div className="text-xs text-muted">بعد خصم {money(s.discount, s.currency)}{s.discountReason ? ` (${s.discountReason})` : ''}</div> : null}
+        {(s.receipts || []).some((r) => r.pending) && <div><Badge tone="amber">بانتظار التثبيت</Badge></div>}
+      </Td>
       <Td className="whitespace-nowrap">{rem > 0 ? <span className="font-bold text-amber-700">{money(rem, s.currency)}</span> : <Badge tone="green">مسدد</Badge>}</Td>
       <Td className="whitespace-nowrap">{fmtDate(s.date)}</Td>
       <Td className="whitespace-nowrap text-left">
@@ -244,7 +250,10 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
   const [paid, setPaid] = useState(0);
   const [method, setMethod] = useState(settings.paymentMethods[0] || 'نقدا');
   const [busy, setBusy] = useState(false);
-  const total = (Number(unit) || 0) * (Number(qty) || 0);
+  const [discount, setDiscount] = useState(0);
+  const [discountReason, setDiscountReason] = useState('');
+  const gross = (Number(unit) || 0) * (Number(qty) || 0);
+  const total = Math.max(0, gross - (Number(discount) || 0));
   const customers = useCollection<Customer>('customers');
   const names = useMemo(() => [...customers.data.map((c) => c.name), ...students.data.map((s) => s.name)], [students.data, customers.data]);
   const matchedCustomer = customers.data.find((c) => normalize(c.name) === normalize(buyer));
@@ -252,6 +261,7 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
   const submit = async () => {
     if (!(qty > 0) || qty > product.stock) return toast('الكمية غير صحيحة', true);
     if (!buyer.trim()) return toast('اكتب اسم المشتري', true);
+    if (Number(discount) > gross) return toast('الخصم أكبر من المبلغ', true);
     setBusy(true);
     try {
       await addSale({
@@ -261,13 +271,14 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
         qty: Number(qty),
         currency,
         unitPrice: Number(unit) || 0,
+        ...(Number(discount) > 0 ? { discount: Number(discount), discountReason: discountReason.trim() } : {}),
         total,
         paid: paidAll ? total : Math.min(total, Number(paid) || 0),
         method,
         date: today(),
         by: profile?.name || '',
         ...(matchedCustomer ? { customerId: matchedCustomer.id, customerPhone: matchedCustomer.phone || '' } : {}),
-      }, settings);
+      }, settings, profile?.role);
       toast('تم تسجيل البيع');
       notify({ id: profile!.id, name: profile!.name }, 'payments', `بيع: ${product.name} (${qty})`, `${buyer.trim()} - ${total} ${currency === 'SAR' ? 'ر.س' : 'ر.ي'}`, { link: 'products' });
       onClose();
@@ -312,6 +323,16 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
             <Input type="number" min={1} max={product.stock} value={qty} onChange={(e) => setQty(+e.target.value)} />
           </Field>
         </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="الخصم (اختياري)">
+            <Input type="number" min={0} value={discount} onChange={(e) => setDiscount(+e.target.value)} />
+          </Field>
+          {Number(discount) > 0 && (
+            <Field label="سبب الخصم">
+              <Input value={discountReason} onChange={(e) => setDiscountReason(e.target.value)} />
+            </Field>
+          )}
+        </div>
         <Field label="المشتري">
           <Input list="buyers" value={buyer} onChange={(e) => setBuyer(e.target.value)} />
           <datalist id="buyers">{names.map((n, i) => <option key={i} value={n} />)}</datalist>
@@ -336,7 +357,10 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
             </Field>
           )}
         </div>
-        <div className="rounded-lg bg-paper p-3 text-sm">الإجمالي <b>{money(total, currency)}</b></div>
+        <div className="rounded-lg bg-paper p-3 text-sm">
+          {Number(discount) > 0 && <span>قبل الخصم {money(gross, currency)} · الخصم {money(Number(discount), currency)} · </span>}
+          الإجمالي <b>{money(total, currency)}</b>
+        </div>
       </div>
     </Modal>
   );

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CURRENCY_LABEL, num, today } from '../../lib/format';
-import { FIN_CURRENCIES, monthName } from '../../lib/finance';
+import { BASE_KEY, finCurrencies, monthName } from '../../lib/finance';
+import { nameOf } from '../../lib/currency';
 import type { FinAccount, FinCurrency } from '../../lib/types';
 import { Input, Select, cx } from '../../ui';
 
@@ -53,12 +54,13 @@ export function AccountPicker({
   );
 }
 
-export function CurrencySelect({ value, onChange, list = FIN_CURRENCIES }: { value: FinCurrency; onChange: (c: FinCurrency) => void; list?: FinCurrency[] }) {
+export function CurrencySelect({ value, onChange, list }: { value: FinCurrency; onChange: (c: FinCurrency) => void; list?: FinCurrency[] }) {
+  const codes = list || finCurrencies();
   return (
     <Select value={value} onChange={(e) => onChange(e.target.value as FinCurrency)}>
-      {list.map((c) => (
+      {codes.map((c) => (
         <option key={c} value={c}>
-          {c === 'SAR' ? 'ريال سعودي' : c === 'YER' ? 'ريال يمني' : 'دولار أمريكي'}
+          {nameOf(c)}
         </option>
       ))}
     </Select>
@@ -95,10 +97,11 @@ export function MonthSelect({ value, onChange }: { value: string; onChange: (m: 
   );
 }
 
-/** عرض مبالغ عدة عملات */
-export function Amounts({ v, empty = '—', className }: { v: Partial<Record<FinCurrency, number>>; empty?: string; className?: string }) {
-  const items = FIN_CURRENCIES.filter((c) => Math.abs(v[c] || 0) > 0.004);
+/** عرض مبالغ عدة عملات، ومعها المعادل بالسعودي إن وُجد */
+export function Amounts({ v, empty = '—', className, withBase }: { v: Record<string, number>; empty?: string; className?: string; withBase?: boolean }) {
+  const items = finCurrencies().filter((c) => Math.abs(v[c] || 0) > 0.004);
   if (!items.length) return <span className="text-muted">{empty}</span>;
+  const showBase = withBase && v[BASE_KEY] !== undefined && !(items.length === 1 && items[0] === 'SAR');
   return (
     <span className={cx('inline-flex flex-col leading-tight', className)}>
       {items.map((c) => (
@@ -106,6 +109,11 @@ export function Amounts({ v, empty = '—', className }: { v: Partial<Record<Fin
           <span className="ltr">{num(v[c])}</span> {CURRENCY_LABEL[c]}
         </span>
       ))}
+      {showBase && (
+        <span className="whitespace-nowrap text-xs text-muted">
+          ≈ <span className="ltr">{num(v[BASE_KEY])}</span> {CURRENCY_LABEL.SAR}
+        </span>
+      )}
     </span>
   );
 }

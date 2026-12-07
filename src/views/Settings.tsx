@@ -3,7 +3,7 @@ import { useSettings } from '../lib/hooks';
 import { saveSettings } from '../lib/api';
 import type { Currency, Settings } from '../lib/types';
 import { useFinAccounts } from '../lib/finHooks';
-import { cashAccountFor, cutoffOf } from '../lib/finance';
+import { ACC, cashAccountFor, cutoffOf } from '../lib/finance';
 import { DEFAULT_REMINDER, fmtDate } from '../lib/format';
 import { servicesOf } from '../lib/ops';
 import BackupPanel from './BackupPanel';
@@ -81,9 +81,9 @@ export default function SettingsView() {
         </div>
         {fin.cash.length > 0 && (
           <div className="mt-6 border-t border-line pt-5">
-            <div className="font-extrabold">ربط طرق الدفع بالصناديق والمصارف</div>
+            <div className="font-extrabold">أين يسقط كل مبلغ حسب طريقة الدفع</div>
             <p className="mb-3 mt-1 text-sm text-muted">
-              كل دفعة طالب أو بيع يُسجل تلقائيا كسند قبض في الصندوق أو المصرف المرتبط بطريقة الدفع. تاريخ فاصل الأرشيف: {fmtDate(cutoffOf(f))}.
+              النقد يسقط في صندوق النثريات، والمشقاص في الصندوق الرئيسي، وأي طريقة أخرى تبقى معلقة حتى يثبتها المحاسب أو الإدارة ويحدد صندوقها. وكل ما يسجله مسؤول التسجيل أو السكرتير يبقى معلقا حتى التثبيت. تاريخ فاصل الأرشيف: {fmtDate(cutoffOf(f))}.
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
               {methods
@@ -96,9 +96,10 @@ export default function SettingsView() {
                       value={cashAccountFor(m, f)}
                       onChange={(e) => setF({ ...f, methodAccounts: { ...(f.methodAccounts || {}), [m]: e.target.value } })}
                     >
-                      {fin.cash.map((a) => (
-                        <option key={a.id} value={a.id}>{a.name}{a.active ? '' : ' (أرشيف)'}</option>
+                      {fin.cash.filter((a) => a.active).map((a) => (
+                        <option key={a.id} value={a.id}>{a.name}</option>
                       ))}
+                      <option value={ACC.suspense}>معلق حتى يثبته المحاسب أو الإدارة</option>
                     </Select>
                   </Field>
                 ))}

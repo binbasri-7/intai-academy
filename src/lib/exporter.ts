@@ -180,6 +180,10 @@ export interface ReceiptData {
   title?: string;
   /** رمز مرجعي قصير للسند (للتحقق من وجوده في النظام) */
   code?: string;
+  /** الخصم يظهر في السند فقط إذا وُجد */
+  discount?: { amount: number; reason?: string; before?: number };
+  /** بانتظار تثبيت المحاسب */
+  pending?: boolean;
 }
 
 export async function exportReceipt(r: ReceiptData, settings: Settings) {
@@ -190,6 +194,10 @@ export async function exportReceipt(r: ReceiptData, settings: Settings) {
   const H = 561; // A5 أفقي بنفس نسبة A4/2
   const host = document.createElement('div');
   host.style.cssText = 'position:fixed;left:-20000px;top:0;z-index:-1;';
+  const disc =
+    r.discount && r.discount.amount > 0
+      ? `<div class="disc">${r.discount.before ? `السعر قبل الخصم: <b>${num(r.discount.before)}</b> · ` : ''}الخصم: <b>${num(r.discount.amount)}</b>${r.discount.reason ? ` (${esc(r.discount.reason)})` : ''}</div>`
+      : '';
   const bal = r.balance
     ? `<div class="bal"><span>المستحق: <b>${num(r.balance.due)}</b></span><span>المدفوع: <b>${num(r.balance.paid)}</b></span><span>المتبقي: <b>${num(r.balance.remaining)}</b></span></div>`
     : '';
@@ -206,6 +214,8 @@ export async function exportReceipt(r: ReceiptData, settings: Settings) {
     .amt{display:inline-block;border:1.5px solid #1a73e9;border-radius:8px;padding:2px 14px;font-size:20px;font-weight:800;color:#1a73e9;direction:ltr}
     .words{background:#e8f1fd;border-radius:6px;padding:2px 10px}
     .bal{display:flex;gap:28px;margin-top:10px;font-size:13px;color:#333}
+    .disc{margin-top:10px;font-size:13px;color:#0a0a0a;background:#f5f6f8;border-radius:6px;padding:4px 10px;display:inline-block}
+    .pend{margin-top:8px;font-size:12px;color:#92400e}
     .sig{margin-top:auto;display:flex;justify-content:space-between;font-size:13px;color:#333;padding-top:16px}
     .sig{align-items:flex-end}.sig .by{font-size:13px}
     .sig .el{border:1px dashed #1a73e9;border-radius:8px;padding:6px 12px;color:#1559b8;font-size:12px;text-align:center;line-height:1.7;background:#f5f9ff}
@@ -220,7 +230,9 @@ export async function exportReceipt(r: ReceiptData, settings: Settings) {
     <span class="words">${esc(r.amountWords)}</span><br/>
     وذلك مقابل: <b>${esc(r.purpose)}</b>${r.note ? `<br/>ملاحظة: ${esc(r.note)}` : ''}
   </div>
+  ${disc}
   ${bal}
+  ${r.pending ? '<div class="pend">المبلغ مسجل وبانتظار تثبيت المحاسب.</div>' : ''}
   <div class="sig"><div class="by">حُرر بواسطة: <b>${esc(r.by)}</b></div><div class="el">سند إلكتروني صادر من نظام الأكاديمية، ولا يحتاج إلى ختم أو توقيع${r.code ? `<br/>رمز السند: <span dir="ltr">${esc(r.code)}</span>` : ''}</div></div>
   <div class="ft">${esc(settings.academyName)}${settings.phone ? ' · ' + esc(settings.phone) : ''}${settings.address ? ' · ' + esc(settings.address) : ''}</div>
   </div>`;

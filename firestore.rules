@@ -118,7 +118,9 @@ service cloud.firestore {
 
     match /sales/{id} {
       allow read: if canView();
-      allow create, update: if isStaff();
+      allow create: if isStaff();
+      // المحاسب يحدّث البيعة عند تثبيت سندها
+      allow update: if isStaff() || hasRole(['accountant']);
       allow delete: if isManager();
     }
 
@@ -132,6 +134,13 @@ service cloud.firestore {
         || (canFees() && id == 'fin'
             && onlyChanges(['receipt'])
             && request.resource.data.receipt == resource.data.receipt + 1);
+    }
+
+    // دليل العملات وأسعار صرفها (العملة الأساسية الريال السعودي)
+    match /currencies/{code} {
+      allow read: if active();
+      allow create, update: if canFinWrite();
+      allow delete: if isManager();
     }
 
     match /fin_accounts/{id} {
@@ -166,10 +175,11 @@ service cloud.firestore {
             && request.resource.data.by == 'ذكاء اصطناعي'
             && request.resource.data.source in ['manual', 'bank'])
         // سندات القبض المرتبطة بدفعات الدورات والمبيعات (ينشئها الموظفون دون قراءة المالية)
+        // مسؤول التسجيل والسكرتير: سندات الدفعات والمبيعات والخدمات تبقى معلقة حتى التثبيت
         || (canFees()
             && request.resource.data.source in ['course', 'sale', 'service']
             && request.resource.data.type == 'receipt'
-            && request.resource.data.status == 'posted')
+            && request.resource.data.status == 'draft')
       );
 
       allow update: if !monthLocked(resource.data.month)

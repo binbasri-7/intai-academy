@@ -56,20 +56,48 @@ export async function updateEntry(e: FinEntry, d: EntryDraft, profile: { name: s
   markDirty();
 }
 
-/** اعتماد مسودة: تأخذ رقمها المتسلسل إن لم يكن لها رقم */
-export async function approveEntry(id: string, by: string) {
+/**
+ * تثبيت قيد معلق (مسودة): يأخذ رقمه المتسلسل إن لم يكن له رقم، ويمكن تحديد الصندوق الذي سقط فيه
+ * المبلغ (للمبالغ المعلقة). ويُزال وسم "معلق" من الدفعة/البيعة/الطلب الأصلي.
+ */
+export async function approveEntry(id: string, by: string, opts?: { cashAccount?: string }) {
   await runTransaction(db, async (tx) => {
     const eRef = doc(db, 'fin_entries', id);
     const cRef = doc(db, 'counters', 'fin');
     const [e, c] = await Promise.all([tx.get(eRef), tx.get(cRef)]);
     const data = e.data() as FinEntry;
+    const links = data.links || {};
+    // قراءة المصدر قبل أي كتابة (شرط المعاملات)
+    const srcRef = links.enrollmentId
+      ? doc(db, 'accounts', links.enrollmentId)
+      : links.saleId
+        ? doc(db, 'sales', links.saleId)
+        : links.orderId
+          ? doc(db, 'orders', links.orderId)
+          : null;
+    const src = srcRef ? await tx.get(srcRef) : null;
+
     const patch: Record<string, any> = { status: 'posted', approvedBy: by, updatedAt: nowISO() };
     if (!data.number && c.exists()) {
       const f = counterField(data.type);
       patch.number = c.data()[f];
       tx.update(cRef, { [f]: (c.data()[f] as number) + 1 });
     }
+    if (opts?.cashAccount && data.cashAccount && opts.cashAccount !== data.cashAccount) {
+      patch.lines = data.lines.map((l) => (l.account === data.cashAccount ? { ...l, account: opts.cashAccount!, accountName: '' } : l));
+      patch.accounts = [...new Set((patch.lines as FinEntry['lines']).map((l) => l.account))];
+      patch.cashAccount = opts.cashAccount;
+    }
     tx.update(eRef, patch);
+
+    if (srcRef && src?.exists()) {
+      const d = src.data() as any;
+      if (links.enrollmentId) {
+        tx.update(srcRef, { payments: (d.payments || []).map((p: any) => (p.entryId === id ? { ...p, pending: false, ...(patch.number ? { receiptNo: p.receiptNo || patch.number } : {}) } : p)) });
+      } else {
+        tx.update(srcRef, { receipts: (d.receipts || []).map((r: any) => (r.entryId === id ? { ...r, pending: false } : r)) });
+      }
+    }
   });
   markDirty();
 }
@@ -183,4 +211,19 @@ export async function reserveNumbers(need: { receipt: number; payment: number; j
     tx.update(ref, { receipt: c.receipt + need.receipt, payment: c.payment + need.payment, journal: c.journal + need.journal });
     return { ...c };
   });
+}
+
+/* ---------- دليل العملات ---------- */
+import type { CurrencyDef } from './currency';
+
+export async function saveCurrency(c: CurrencyDef) {
+  const { id, ...data } = c;
+  await setDoc(doc(db, 'currencies', id || c.code), JSON.parse(JSON.stringify({ ...data, updatedAt: nowISO() })));
+  markDirty();
+}
+
+export async function seedCurrencies(list: CurrencyDef[]) {
+  const b = writeBatch(db);
+  list.forEach(({ id, ...c }) => b.set(doc(db, 'currencies', id), c));
+  await b.commit();
 }

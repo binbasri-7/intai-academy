@@ -457,7 +457,7 @@ function OrderForm({ customer, courses, onClose }: { customer: Customer; courses
     setBusy(true);
     try {
       await addOrder(
-        { id: profile!.id, name: profile!.name },
+        { id: profile!.id, name: profile!.name, role: profile!.role },
         customer,
         {
           service: kind === 'course' ? `دورة: ${course!.name}` : service,
@@ -550,7 +550,7 @@ function CollectForm({ order, onClose }: { order: Order; onClose: () => void }) 
     if (!(amount > 0) || amount > order.total - order.paid + 0.001) return toast('المبلغ غير صحيح', true);
     setBusy(true);
     try {
-      await addOrderReceipt({ id: profile!.id, name: profile!.name }, order.id, Number(amount), method, date, settings);
+      await addOrderReceipt({ id: profile!.id, name: profile!.name, role: profile!.role }, order.id, Number(amount), method, date, settings);
       toast('تم التحصيل');
       onClose();
     } catch (e) {

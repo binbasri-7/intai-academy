@@ -1,7 +1,9 @@
 import type { FinCurrency, Mark } from './types';
+import { nameOf, symbolOf } from './currency';
 
-export const CURRENCY_LABEL: Record<FinCurrency, string> = { SAR: 'ر.س', YER: 'ر.ي', USD: '$' };
-export const CURRENCY_NAME: Record<FinCurrency, string> = { SAR: 'ريال سعودي', YER: 'ريال يمني', USD: 'دولار أمريكي' };
+/** رمز العملة واسمها من دليل العملات (يقبل أي عملة مضافة) */
+export const CURRENCY_LABEL: Record<FinCurrency, string> = new Proxy({} as Record<string, string>, { get: (_, k) => symbolOf(String(k)) });
+export const CURRENCY_NAME: Record<FinCurrency, string> = new Proxy({} as Record<string, string>, { get: (_, k) => nameOf(String(k)) });
 
 export const num = (n: number | undefined | null) =>
   (Number(n) || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });

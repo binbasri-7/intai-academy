@@ -5,18 +5,13 @@ import { can } from '../lib/roles';
 import { go } from '../lib/hooks';
 import { CURRENCY_LABEL, accountTotals, fmtDate, num, today, weekdayName } from '../lib/format';
 import { useBalances, useDrafts, useFinAccounts, useFinMonths, useMonthEntries } from '../lib/finHooks';
-import { FIN_CURRENCIES, monthName, prevMonth } from '../lib/finance';
+import { BASE_KEY, baseOf, finCurrencies, monthName, prevMonth } from '../lib/finance';
 import type { Account, Customer, Debt, FinCurrency, Student, Task } from '../lib/types';
 import { Button, Card, Empty, PageHeader, Stat, cx } from '../ui';
 import { useMyCourses } from './Courses';
 import { periodTotals } from './finance/Finance';
 import TasksPanel from './Tasks';
 import Collections from './Collections';
-
-const fmtMulti = (o: Partial<Record<FinCurrency, number>>) =>
-  FIN_CURRENCIES.filter((c) => Math.abs(o[c] || 0) > 0.004)
-    .map((c) => `${num(o[c])} ${CURRENCY_LABEL[c]}`)
-    .join(' · ') || '0';
 
 /** أرصدة الصناديق والمصارف */
 function FinanceCard() {
@@ -27,7 +22,7 @@ function FinanceCard() {
   return (
     <Card className="mb-6">
       <div className="flex items-center justify-between border-b border-line p-4">
-        <div className="font-extrabold">أرصدة الصناديق والمصارف</div>
+        <div className="font-extrabold">أرصدة الصناديق</div>
         <Button size="sm" variant="ghost" onClick={() => go('finance')}>المالية</Button>
       </div>
       {loading ? (
@@ -37,12 +32,15 @@ function FinanceCard() {
           {cash.map((a) => (
             <div key={a.id} className="rounded-lg bg-paper p-3">
               <div className="text-sm font-bold text-muted">{a.name}</div>
-              {FIN_CURRENCIES.filter((c) => Math.abs(balances[a.id]?.[c] || 0) > 0.004).map((c) => (
+              {finCurrencies().filter((c) => Math.abs(balances[a.id]?.[c] || 0) > 0.004).map((c) => (
                 <div key={c} className={cx('text-lg font-extrabold', (balances[a.id]![c] || 0) < 0 && 'text-red-700')}>
                   <span className="ltr">{num(balances[a.id]![c])}</span> <span className="text-sm">{CURRENCY_LABEL[c]}</span>
                 </div>
               ))}
-              {!FIN_CURRENCIES.some((c) => Math.abs(balances[a.id]?.[c] || 0) > 0.004) && <div className="text-muted">0</div>}
+              {!finCurrencies().some((c) => Math.abs(balances[a.id]?.[c] || 0) > 0.004) && <div className="text-muted">0</div>}
+              {finCurrencies().filter((c) => c !== 'SAR' && Math.abs(balances[a.id]?.[c] || 0) > 0.004).length > 0 && (
+                <div className="mt-1 text-xs text-muted">≈ {num(baseOf(balances[a.id]))} ر.س</div>
+              )}
             </div>
           ))}
         </div>
@@ -57,12 +55,13 @@ function MonthCard() {
   const m = today().slice(0, 7);
   const q = useMonthEntries(m);
   const t = useMemo(() => periodTotals(q.data, accounts.map), [q.data, accounts.map]);
-  const profit = Object.fromEntries(FIN_CURRENCIES.map((c) => [c, (t.revenue[c] || 0) - (t.expense[c] || 0)])) as Partial<Record<FinCurrency, number>>;
+  const rev = t.revenue[BASE_KEY] || 0;
+  const exp = t.expense[BASE_KEY] || 0;
   return (
     <div className="mb-6 grid gap-3 sm:grid-cols-3">
-      <Stat label={`الإيرادات - ${monthName(m)}`} value={<span className="text-lg text-emerald-700">{fmtMulti(t.revenue)}</span>} />
-      <Stat label="المصروفات" value={<span className="text-lg text-red-700">{fmtMulti(t.expense)}</span>} />
-      <Stat label="صافي الربح" value={<span className="text-lg">{fmtMulti(profit)}</span>} />
+      <Stat label={`الإيرادات - ${monthName(m)}`} value={<span className="text-lg text-emerald-700">{num(rev)} ر.س</span>} sub="بالمعادل السعودي" />
+      <Stat label="المصروفات" value={<span className="text-lg text-red-700">{num(exp)} ر.س</span>} />
+      <Stat label="صافي الربح" value={<span className={cx('text-lg', rev - exp < 0 && 'text-red-700')}>{num(rev - exp)} ر.س</span>} />
     </div>
   );
 }
@@ -84,7 +83,7 @@ function Alerts() {
 
   const items: { text: string; link: string; tone: string }[] = [];
   if (manager && exchanges.length) items.push({ text: `${exchanges.length} مصارفة بانتظار تأكيدك`, link: 'finance', tone: 'amber' });
-  if (fin && can.postEntries(role) && otherDrafts) items.push({ text: `${otherDrafts} مسودة مالية بانتظار الاعتماد`, link: 'finance', tone: 'amber' });
+  if (fin && can.postEntries(role) && otherDrafts) items.push({ text: `${otherDrafts} مبلغ/قيد بانتظار التثبيت`, link: 'finance', tone: 'amber' });
   if (debts.data.length && can.postEntries(role)) items.push({ text: `${debts.data.length} طلب صرف بانتظار المحاسب`, link: 'finance', tone: 'amber' });
   if (manager && tasks.data.length) items.push({ text: `${tasks.data.length} مهمة منجزة بانتظار مراجعتك`, link: '', tone: 'blue' });
   if (unlockedOld) items.push({ text: `لم يُقفل شهر ${monthName(lastMonth)} بعد`, link: 'finance', tone: 'gray' });
@@ -196,7 +195,7 @@ export default function Dashboard() {
                     </div>
                     <div className="text-sm">
                       {p
-                        ? FIN_CURRENCIES.filter((cur) => (p.due[cur] || 0) > 0).map((cur) => (
+                        ? finCurrencies().filter((cur) => (p.due[cur] || 0) > 0).map((cur) => (
                             <span key={cur} className="mr-3">
                               {num(p.paid[cur])} / {num(p.due[cur])} {CURRENCY_LABEL[cur]}
                             </span>
@@ -205,7 +204,7 @@ export default function Dashboard() {
                     </div>
                   </div>
                   {p &&
-                    FIN_CURRENCIES.filter((cur) => (p.due[cur] || 0) > 0).map((cur) => {
+                    finCurrencies().filter((cur) => (p.due[cur] || 0) > 0).map((cur) => {
                       const pct = Math.min(100, Math.round(((p.paid[cur] || 0) / (p.due[cur] || 1)) * 100));
                       return (
                         <div key={cur} className="mt-2 h-2 overflow-hidden rounded-full bg-paper">

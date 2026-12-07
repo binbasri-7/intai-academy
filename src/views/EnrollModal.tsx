@@ -19,6 +19,7 @@ export default function EnrollModal({ course, enrolledIds, onClose }: { course: 
   const [currency, setCurrency] = useState<Currency>(settings.defaultCurrency);
   const [price, setPrice] = useState(currency === 'SAR' ? course.priceSAR : course.priceYER);
   const [discount, setDiscount] = useState(0);
+  const [discountReason, setDiscountReason] = useState('');
   const [paid, setPaid] = useState(0);
   const [method, setMethod] = useState(settings.paymentMethods[0] || 'نقدا');
   const [busy, setBusy] = useState(false);
@@ -48,10 +49,12 @@ export default function EnrollModal({ course, enrolledIds, onClose }: { course: 
           currency,
           price: Number(price) || 0,
           discount: Number(discount) || 0,
+          discountReason: discountReason.trim(),
           firstPayment: Number(paid) > 0 ? { amount: Number(paid), date: today(), method, by: profile?.name || '' } : undefined,
         },
         profile?.name || '',
-        settings
+        settings,
+        profile?.role
       );
       toast(`تم تسجيل ${picked.name} في الدورة`);
       notify({ id: profile!.id, name: profile!.name }, 'enrollments', `تسجيل جديد في ${course.name}`, picked.name, {
@@ -139,6 +142,11 @@ export default function EnrollModal({ course, enrolledIds, onClose }: { course: 
               <Field label="الخصم">
                 <Input type="number" min={0} value={discount} onChange={(e) => setDiscount(Number(e.target.value))} />
               </Field>
+              {Number(discount) > 0 && (
+                <Field label="سبب الخصم" className="col-span-2">
+                  <Input value={discountReason} onChange={(e) => setDiscountReason(e.target.value)} placeholder="مثال: خصم مبكر، أخوين، منحة..." />
+                </Field>
+              )}
               <Field label="المبلغ المدفوع الآن">
                 <Input type="number" min={0} value={paid} onChange={(e) => setPaid(Number(e.target.value))} />
               </Field>

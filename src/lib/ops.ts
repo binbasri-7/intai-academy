@@ -13,7 +13,7 @@ import type {
   UserProfile,
 } from './types';
 import { CURRENCY_LABEL, nowISO, num } from './format';
-import { ACC, cashAccountFor, cutoffOf, makeEntry, simpleLines } from './finance';
+import { ACC, cashAccountFor, cutoffOf, isPendingCash, makeEntry, simpleLines } from './finance';
 import { markDirty } from './session';
 
 /* ======================= الإشعارات ======================= */
@@ -95,7 +95,7 @@ export const setMute = (uid: string, mute: NotifyTopic[]) => updateDoc(doc(db, '
 
 /* ======================= المهام ======================= */
 
-type Me = { id: string; name: string };
+type Me = { id: string; name: string; role?: Role };
 
 export async function createTask(me: Me, t: { title: string; details?: string; assignee: UserProfile; dueDate?: string }) {
   const ref = await addDoc(collection(db, 'tasks'), {
@@ -179,7 +179,7 @@ export async function disburseDebt(me: Me, d: Debt, cashAccount: string, date: s
     makeEntry({
       type: 'payment',
       date,
-      lines: simpleLines('out', cashAccount, d.account, d.amount, d.currency),
+      lines: simpleLines('out', cashAccount, d.account, d.amount, d.currency, {}, date),
       cashAccount,
       person: d.party,
       notes: `صرف: ${d.reason}`,
@@ -213,7 +213,7 @@ export async function payDebt(me: Me, d: Debt, p: Omit<DebtPayment, 'entryId' | 
         type: d.direction === 'in' ? 'receipt' : 'payment',
         number,
         date: p.date,
-        lines: simpleLines(d.direction === 'in' ? 'in' : 'out', p.cashAccount, d.account, p.amount, d.currency),
+        lines: simpleLines(d.direction === 'in' ? 'in' : 'out', p.cashAccount, d.account, p.amount, d.currency, {}, p.date),
         cashAccount: p.cashAccount,
         person: d.party,
         notes: `${d.direction === 'in' ? 'سداد دين' : 'سداد ما علينا'}: ${d.reason}${p.note ? ' - ' + p.note : ''}`,
@@ -302,20 +302,22 @@ export async function addOrderReceipt(me: Me, orderId: string, amount: number, m
     const no = cSnap.exists() ? (cSnap.data().receipt as number) : undefined;
     if (cSnap.exists()) tx.update(cRef, { receipt: no! + 1 });
     const entryId = linked ? `order_${orderId}_${o.receipts.length + 1}` : undefined;
+    let pending = false;
     if (linked && entryId) {
       const cash = cashAccountFor(method, settings);
+      pending = !(['admin', 'deputy', 'accountant'].includes(me.role || '') && !isPendingCash(cash));
       tx.set(
         doc(db, 'fin_entries', entryId),
         makeEntry({
           type: 'receipt',
           number: no,
           date,
-          lines: simpleLines('in', cash, o.revenueAccount || ACC.revProducts, amount, o.currency),
+          lines: simpleLines('in', cash, o.revenueAccount || ACC.revProducts, amount, o.currency, {}, date),
           cashAccount: cash,
           person: o.customerName,
           notes: `${o.service}${o.notes ? ' - ' + o.notes : ''}`,
           source: 'service',
-          status: 'posted',
+          status: pending ? 'draft' : 'posted',
           by: me.name,
           links: { orderId, customerId: o.customerId }
         })
@@ -323,7 +325,7 @@ export async function addOrderReceipt(me: Me, orderId: string, amount: number, m
     }
     tx.update(oRef, {
       paid: (o.paid || 0) + amount,
-      receipts: [...o.receipts, JSON.parse(JSON.stringify({ no, amount, date, method, entryId }))],
+      receipts: [...o.receipts, JSON.parse(JSON.stringify({ no, amount, date, method, entryId, ...(pending ? { pending: true } : {}) }))],
     });
   });
   markDirty();

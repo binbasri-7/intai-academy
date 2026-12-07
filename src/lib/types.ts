@@ -1,8 +1,8 @@
 export type Role = 'admin' | 'deputy' | 'registrar' | 'secretary' | 'trainer' | 'accountant' | 'ai_agent';
 /** عملات الدورات والمنتجات */
 export type Currency = 'SAR' | 'YER';
-/** عملات قسم المالية (الدولار في المالية فقط) */
-export type FinCurrency = Currency | 'USD';
+/** عملات قسم المالية: أي عملة من دليل العملات (الأساسية SAR) */
+export type FinCurrency = string;
 
 export interface UserProfile {
   id: string;
@@ -82,6 +82,8 @@ export interface Payment {
   entryId?: string;
   /** معرف سند القبض في الأرشيف إن كانت الدفعة مطابقة لسند قديم */
   archiveRef?: string;
+  /** بانتظار تثبيت المحاسب أو الإدارة في المالية */
+  pending?: boolean;
   amount: number;
   date: string;
   method: string;
@@ -97,6 +99,7 @@ export interface Account {
   currency: Currency;
   price: number;
   discount: number;
+  discountReason?: string;
   payments: Payment[];
   updatedAt?: string;
 }
@@ -133,6 +136,9 @@ export interface Sale {
   qty: number;
   currency: Currency;
   unitPrice: number;
+  /** الخصم (مبلغ) وسببه؛ الإجمالي = السعر × الكمية - الخصم */
+  discount?: number;
+  discountReason?: string;
   total: number;
   paid: number;
   method: string;
@@ -151,6 +157,7 @@ export interface SaleReceipt {
   date: string;
   method: string;
   entryId: string;
+  pending?: boolean;
 }
 
 export interface Settings {
@@ -192,7 +199,7 @@ export interface FinAccount {
   note?: string;
 }
 
-export type EntryType = 'receipt' | 'payment' | 'transfer' | 'exchange' | 'journal' | 'opening';
+export type EntryType = 'receipt' | 'payment' | 'journal' | 'compound' | 'transfer' | 'exchange' | 'opening';
 export type EntrySource = 'archive' | 'manual' | 'course' | 'sale' | 'service' | 'bank' | 'opening';
 
 export interface EntryLine {
@@ -201,6 +208,8 @@ export interface EntryLine {
   currency: FinCurrency;
   debit: number;
   credit: number;
+  /** المعادل بالريال السعودي (العملة الأساسية) وقت التسجيل */
+  base?: number;
   note?: string;
 }
 
@@ -219,6 +228,8 @@ export interface FinEntry {
   /** المبلغ والعملة الرئيسيان للعرض */
   amount: number;
   currency: FinCurrency;
+  /** إجمالي القيد بالريال السعودي */
+  baseAmount?: number;
   /** حساب الصندوق/المصرف في السندات */
   cashAccount?: string;
   person?: string;
@@ -235,7 +246,8 @@ export interface FinEntry {
   links?: { courseId?: string; studentId?: string; enrollmentId?: string; paymentId?: string; saleId?: string; debtId?: string; orderId?: string; customerId?: string };
 }
 
-export type Balances = Record<string, Partial<Record<FinCurrency, number>>>;
+/** الرصيد لكل حساب: بكل عملة أصلية + المفتاح BASE للمعادل بالسعودي */
+export type Balances = Record<string, Record<string, number>>;
 
 /** حالة الشهر: الإقفال وأرصدة الإقفال التراكمية (مدين - دائن) */
 export interface FinMonth {
@@ -342,6 +354,7 @@ export interface OrderReceipt {
   method: string;
   entryId?: string;
   archiveRef?: string;
+  pending?: boolean;
 }
 
 /** طلب خدمة لعميل (اشتراك، استشارة، إعلان...) */

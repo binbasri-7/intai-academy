@@ -50,3 +50,16 @@ export const useDrafts = (enabled = true) => useCollection<FinEntry>('fin_entrie
 
 export const useAccountEntries = (account: string) =>
   useCollection<FinEntry>('fin_entries', [['accounts', 'array-contains', account]], !!account);
+
+/* ---------- دليل العملات ---------- */
+import { useEffect as useEffectC, useSyncExternalStore as useSESC } from 'react';
+import { currenciesVersion, onCurrenciesChange, setCurrencies, type CurrencyDef } from './currency';
+
+/** يحمّل دليل العملات من قاعدة البيانات ويحدّث السجل العام (مرة واحدة في التطبيق) */
+export function useCurrencySync(enabled: boolean) {
+  const q = useCollection<CurrencyDef>('currencies', [], enabled);
+  useEffectC(() => {
+    if (q.data.length) setCurrencies(q.data);
+  }, [q.data]);
+  return useSESC(onCurrenciesChange, currenciesVersion);
+}

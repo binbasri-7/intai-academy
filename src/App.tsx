@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { useAuth } from './lib/auth';
 import { isConfigured } from './lib/firebase';
 import { can, ROLE_LABELS } from './lib/roles';
@@ -17,6 +17,10 @@ import Finance from './views/finance/Finance';
 import Currencies from './views/finance/Currencies';
 import { useCurrencySync } from './lib/finHooks';
 import Customers from './views/Customers';
+import Incubator from './views/incubator/Incubator';
+import Buffet from './views/buffet/Buffet';
+import Guide from './views/Guide';
+import IdleGuard from './views/IdleGuard';
 import { Bell, NotificationWatcher } from './views/Notifications';
 import { downloadBackup } from './lib/backup';
 import { isDirty, onDirtyChange } from './lib/session';
@@ -35,10 +39,13 @@ const NAV: NavItem[] = [
   { key: 'courses', label: 'الدورات', show: (r) => r !== 'ai_agent' },
   { key: 'customers', label: 'العملاء', show: (r) => can.staff(r) || r === 'accountant' },
   { key: 'products', label: 'المنتجات', show: (r) => can.staff(r) || r === 'accountant' },
+  { key: 'incubator', label: 'حاضنة الأعمال', show: (r) => can.incubatorRead(r) },
+  { key: 'buffet', label: 'البوفيه', show: (r) => can.buffetRead(r) },
   { key: 'finance', label: 'المالية', show: (r) => can.accounting(r) },
   { key: 'currencies', label: 'دليل العملات', show: (r) => can.accounting(r) },
   { key: 'users', label: 'المستخدمون', show: (r) => can.manageUsers(r) },
   { key: 'settings', label: 'الإعدادات', show: (r) => can.settings(r) },
+  { key: 'guide', label: 'دليل الاستخدام', show: () => true },
   { key: 'account', label: 'حسابي', show: () => true },
 ];
 
@@ -61,6 +68,13 @@ export default function App() {
   const [backingUp, setBackingUp] = useState(false);
   const dirty = useSyncExternalStore(onDirtyChange, isDirty);
   const backupRole = can.backup(profile?.role);
+  // انتهاء الجلسة بالخمول: يُخفى المحتوى فورا ثم الخروج (لا تمنعه نافذة النسخة الاحتياطية)
+  const [locked, setLocked] = useState(false);
+  const forceLogout = useCallback(() => {
+    setLocked(true);
+    setAskBackup(false);
+    logout().finally(() => setLocked(false));
+  }, [logout]);
 
   // تنبيه المتصفح عند إغلاق التبويب مع تعديلات لم تُحفظ نسختها الاحتياطية
   useEffect(() => {
@@ -97,6 +111,7 @@ export default function App() {
     return (
       <Splash text="لم يتم ربط النظام بمشروع Firebase بعد. أضف إعدادات المشروع في الملف src/lib/firebaseConfig.ts" />
     );
+  if (locked) return <Splash text="انتهت الجلسة لعدم النشاط. سجّل الدخول من جديد." />;
   if (loading) return <Splash />;
   if (!user) return (<><Login /><Toaster /></>);
   if (!profile)
@@ -124,6 +139,9 @@ export default function App() {
   else if (section === 'users') page = <Users />;
   else if (section === 'settings') page = <SettingsView />;
   else if (section === 'account') page = <AccountView />;
+  else if (section === 'incubator') page = <Incubator tab={route[1]} />;
+  else if (section === 'buffet') page = <Buffet tab={route[1]} />;
+  else if (section === 'guide') page = <Guide />;
   else page = <Dashboard />;
 
   const nav = (
@@ -226,6 +244,7 @@ export default function App() {
         </Modal>
       )}
       <NotificationWatcher />
+      <IdleGuard onExpire={forceLogout} onRemoteLogout={forceLogout} />
       <Toaster />
     </div>
   );

@@ -116,12 +116,13 @@ export interface CountLine {
 }
 
 /**
- * سطر الجرد. المتاح = البداية + المشتريات (المبيعات المسجلة خُصمت سابقا من المخزون).
+ * سطر الجرد. المتاح = البداية + المشتريات - المبيعات المسجلة فرديا.
  * النقص = المتاح - الفعلي. للبيع: المبيعات التقديرية = النقص - الاستثناءات. للمجاني: كله استهلاك بالتكلفة.
  */
 export function countLine(x: CountLineInput): CountLine {
   const p = x.item.precision;
-  const available = rq(x.open + x.purchased, p);
+  // المبيعات المسجلة فرديا خرجت من المخزون وقت تسجيلها فلا تدخل في النقص (تُحسب مرة واحدة)
+  const available = rq(x.open + x.purchased - (x.recordedQty || 0), p);
   const errors: string[] = [];
   const exceptionsQty = rq(x.exceptions.reduce((s, e) => s + (e.qty || 0), 0), p);
   let shortage = 0;
@@ -189,7 +190,10 @@ export interface CountSummary {
   costConsumed: number;
   costWaste: number;
   costHospitality: number;
+  costReturns: number;
   costExceptions: number;
+  /** المبيعات التقديرية من الجرد (دون المسجلة) */
+  inferred: number;
   remainingValue: number;
   grossProfit: number;
   /** النقد الذي يدخل الصندوق عند الإقفال (المحصل غير المسجل سابقا) */
@@ -214,6 +218,7 @@ export function countSummary(lines: CountLine[], collected: number | null, exces
   const costConsumed = sum((l) => l.costConsumed + (l.costByType.internal || 0));
   const costHospitality = sum((l) => l.costByType.hospitality || 0);
   const costWaste = sum((l) => (l.costByType.waste || 0) + (l.costByType.damage || 0) + (l.costByType.loss || 0));
+  const costReturns = sum((l) => l.costByType.return || 0);
   return {
     expected,
     recorded,
@@ -223,7 +228,9 @@ export function countSummary(lines: CountLine[], collected: number | null, exces
     costConsumed,
     costWaste,
     costHospitality,
+    costReturns,
     costExceptions: sum((l) => l.costExceptions),
+    inferred,
     remainingValue: sum((l) => l.remainingValue),
     grossProfit: r2(inferred + recorded - costSold),
     cashIn: r2(col - recorded),

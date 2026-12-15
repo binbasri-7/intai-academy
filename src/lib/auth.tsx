@@ -5,6 +5,7 @@ import { auth, db } from './firebase';
 import type { UserProfile } from './types';
 import { resetStore } from './store';
 import { clearDirty } from './session';
+import { broadcastLogout, clearLocalDrafts, expired } from './idle';
 
 interface AuthState {
   user: User | null;
@@ -26,6 +27,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let unsubProfile: (() => void) | undefined;
     const unsub = onAuthStateChanged(auth, (u) => {
       unsubProfile?.();
+      // فتح التطبيق أو إعادة تحميله بعد خمول أكثر من 5 دقائق: خروج قبل عرض أي بيانات
+      if (u && expired()) {
+        setUser(null);
+        setProfile(null);
+        setLoading(true);
+        resetStore();
+        clearLocalDrafts();
+        signOut(auth).finally(() => setLoading(false));
+        return;
+      }
       setUser(u);
       setProblem(undefined);
       if (!u) {
@@ -66,6 +77,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = async () => {
     resetStore();
     clearDirty();
+    broadcastLogout();
+    clearLocalDrafts();
     await signOut(auth);
   };
 

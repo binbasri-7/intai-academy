@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword } from 'firebase/auth';
+import { touch } from '../lib/idle';
 import { doc, getDoc, writeBatch } from 'firebase/firestore';
 import { auth, db, usernameToEmail, validUsername } from '../lib/firebase';
 import { nowISO } from '../lib/format';
@@ -28,6 +29,7 @@ export default function Login() {
       if (setupNeeded) {
         if (name.trim().length < 2) throw new Error('اكتب الاسم.');
         if (password.length < 6) throw new Error('كلمة المرور 6 أحرف على الأقل.');
+        touch();
         const cred = await createUserWithEmailAndPassword(auth, usernameToEmail(username), password);
         const b = writeBatch(db);
         b.set(doc(db, 'users', cred.user.uid), {
@@ -40,6 +42,7 @@ export default function Login() {
         b.set(doc(db, 'meta', 'setup'), { done: true, at: nowISO() });
         await b.commit();
       } else {
+        touch();
         await signInWithEmailAndPassword(auth, usernameToEmail(username), password);
       }
     } catch (err) {

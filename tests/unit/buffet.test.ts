@@ -67,10 +67,12 @@ describe('الجرد: الفارغ ليس صفرا، والزيادة لا تُ�
   });
   it('المبيعات المسجلة فرديا تُضاف للمتوقع مرة واحدة ولا تدخل الصندوق مرتين', () => {
     const l = countLine({ item: water, open: 10, purchased: 0, purchasedCost: 0, recordedQty: 2, recordedAmount: 600, actual: 5, exceptions: [], avgCost: 200, priceSplit: null, price: 300 });
-    const s = countSummary([l], 2100);
-    expect(s.expected).toBe(1500 + 600);
+    // 10 بداية، 2 مسجلة فرديا (600)، المتبقي 5: المقدر 3 فقط (لا تُحسب المسجلة مرتين)
+    expect(l.estSold).toBe(3);
+    const s = countSummary([l], 1500);
+    expect(s.expected).toBe(900 + 600);
     expect(s.diff).toBe(0);
-    expect(s.cashIn).toBe(1500);
+    expect(s.cashIn).toBe(900);
   });
 });
 

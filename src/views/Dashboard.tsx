@@ -161,6 +161,14 @@ export default function Dashboard() {
 
       <Alerts />
 
+      <a href="#/guide" className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-line bg-white p-4 hover:border-brand">
+        <div>
+          <div className="font-extrabold">دليل الاستخدام</div>
+          <div className="text-sm text-muted">خطوات مختصرة لمهامك حسب صلاحيتك، وأسئلة شائعة ورسائل الخطأ</div>
+        </div>
+        <span className="text-sm font-bold text-brand">فتح ‹</span>
+      </a>
+
       {(staff || role === 'accountant') && (
         <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Stat label="الطلاب" value={num(students.data.length)} sub={newStudents ? `${newStudents} جديد هذا الشهر` : undefined} />

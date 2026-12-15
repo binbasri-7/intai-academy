@@ -139,6 +139,16 @@ function Summary({ accounts }: { accounts: Accs }) {
   const sub = (a: Money, b: Money) => Object.fromEntries([...finCurrencies(), BASE_KEY].map((c) => [c, r2((a[c] || 0) - (b[c] || 0))]));
   const net = sub(t.inflow, t.outflow);
   const profit = { [BASE_KEY]: r2((t.revenue[BASE_KEY] || 0) - (t.expense[BASE_KEY] || 0)) };
+  // المبالغ التشغيلية المعلقة (لم تُثبت بعد) لكل صندوق — لا تدخل الرصيد المعتمد
+  const draftsQ = useDrafts();
+  const pendingBox = useMemo(() => {
+    const m: Record<string, Record<string, number>> = {};
+    for (const e of draftsQ.data) for (const l of e.lines) {
+      if (!accounts.cash.some((a) => a.id === l.account)) continue;
+      (m[l.account] ||= {})[l.currency] = Math.round(((m[l.account]?.[l.currency] || 0) + l.debit - l.credit) * 100) / 100;
+    }
+    return m;
+  }, [draftsQ.data, accounts.cash]);
   const cashAccs = accounts.cash.filter((a) => a.active || Object.values(balances[a.id] || {}).some((v) => Math.abs(v || 0) > 0.004));
   const balCur = finCurrencies().filter((c) => cashAccs.some((a) => Math.abs(balances[a.id]?.[c] || 0) > 0.004));
   const plAccounts = Object.keys(t.byAccount).sort();
@@ -230,7 +240,7 @@ function Summary({ accounts }: { accounts: Accs }) {
         {bLoading ? (
           <Empty>جار الحساب…</Empty>
         ) : (
-          <Table head={['الصندوق', ...balCur.map((c) => CURRENCY_LABEL[c]), 'المعادل ر.س']}>
+          <Table head={['الصندوق', ...balCur.map((c) => CURRENCY_LABEL[c]), 'المعادل ر.س', 'معلق (تشغيلي)']}>
             {cashAccs.map((a) => (
               <tr key={a.id}>
                 <Td>
@@ -239,6 +249,9 @@ function Summary({ accounts }: { accounts: Accs }) {
                 </Td>
                 {balCur.map((c) => <Fragment key={c}>{cell(balances[a.id]?.[c])}</Fragment>)}
                 {cell(baseOf(balances[a.id]), 'font-bold')}
+                <Td className="text-xs text-amber-700">
+                  {Object.entries(pendingBox[a.id] || {}).filter(([, v]) => v).map(([c, v]) => `${num(v)} ${CURRENCY_LABEL[c as keyof typeof CURRENCY_LABEL] || c}`).join(' · ') || '—'}
+                </Td>
               </tr>
             ))}
           </Table>

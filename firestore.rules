@@ -30,6 +30,9 @@ service cloud.firestore {
     function canFinRead()   { return hasRole(['admin', 'deputy', 'accountant', 'ai_agent']); }
     function canFinWrite()  { return hasRole(['admin', 'deputy', 'accountant']); }
     function isAgent()      { return hasRole(['ai_agent']); }
+    // حاضنة الأعمال والبوفيه (مطابقة لـ can.incubator / can.buffet)
+    function canInc()       { return hasRole(['admin', 'deputy', 'secretary', 'registrar']); }
+    function canIncRead()   { return hasRole(['admin', 'deputy', 'secretary', 'registrar', 'accountant']); }
 
     function onlyChanges(keys) {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
@@ -130,7 +133,8 @@ service cloud.firestore {
     match /counters/{id} {
       allow read: if canFees() || canFinRead() || isStaff();
       allow create: if canFinWrite()
-        || (isStaff() && id == 'customers' && request.resource.data.next is int);
+        || (isStaff() && id == 'customers' && request.resource.data.next is int)
+        || (canInc() && id == 'inc');
       allow update: if canFinWrite()
         || (canFees() && id == 'fin'
             && onlyChanges(['receipt'])
@@ -138,7 +142,11 @@ service cloud.firestore {
         // رقم العميل المتسلسل: يزيد فقط (الإدارة تحجز دفعة عند الترحيل)
         || (isStaff() && id == 'customers'
             && request.resource.data.next == resource.data.next + 1)
-        || (isAdmin() && id == 'customers' && request.resource.data.next > resource.data.next);
+        || (isAdmin() && id == 'customers' && request.resource.data.next > resource.data.next)
+        // أرقام الأعضاء وإشعارات الخروج تزيد فقط
+        || (canInc() && id == 'inc'
+            && request.resource.data.get('voucher', 1) >= resource.data.get('voucher', 1)
+            && request.resource.data.get('member', 1) >= resource.data.get('member', 1));
     }
 
     // سجلات الترحيل (للتراجع) — الإدارة فقط
@@ -189,6 +197,10 @@ service cloud.firestore {
         || (canFees()
             && request.resource.data.source in ['course', 'sale', 'service']
             && request.resource.data.type == 'receipt'
+            && request.resource.data.status == 'draft')
+        // الحاضنة والبوفيه: كل قيودهما مسودات حتى يثبتها المحاسب أو الإدارة
+        || (canInc()
+            && request.resource.data.source in ['incubator', 'buffet']
             && request.resource.data.status == 'draft')
       );
 
@@ -250,6 +262,129 @@ service cloud.firestore {
       allow create: if active() && request.resource.data.from == request.auth.uid && request.resource.data.read == false;
       allow update: if signedIn() && resource.data.to == request.auth.uid && onlyChanges(['read']);
       allow delete: if signedIn() && resource.data.to == request.auth.uid;
+    }
+
+    /* ======================= حاضنة الأعمال ======================= */
+
+    // التعرفات والخطط: الإدارة فقط (سعر المقعد لا يُعتمد إلا بتأكيدها)
+    match /inc_tariffs/{id} {
+      allow read: if canIncRead();
+      allow write: if isManager();
+    }
+    match /inc_plans/{id} {
+      allow read: if canIncRead();
+      allow write: if isManager();
+    }
+    // تمديد الدوام ليوم محدد
+    match /inc_days/{id} {
+      allow read: if canIncRead();
+      allow write: if isManager();
+    }
+    match /inc_members/{id} {
+      allow read: if canIncRead();
+      allow create, update: if canInc();
+      allow delete: if isManager();
+    }
+    // رمز QR عشوائي → العضو (يُلغى بالاستبدال)
+    match /inc_qr/{token} {
+      allow read: if canIncRead();
+      allow create, update: if canInc();
+      allow delete: if isManager();
+    }
+    match /inc_wallets/{id} {
+      allow read: if canIncRead();
+      allow create, update: if canInc();
+      allow delete: if false;
+    }
+    // سجل حركات المحفظة والاستخدام: إضافة فقط
+    match /inc_moves/{id} {
+      allow read: if canIncRead();
+      allow create: if canInc();
+      allow update, delete: if false;
+    }
+    match /inc_subs/{id} {
+      allow read: if canIncRead();
+      allow create, update: if canInc();
+      allow delete: if isManager();
+    }
+    // الجلسات: وقت البداية والخروج من ساعة الخادم فقط
+    match /inc_sessions/{id} {
+      function timesOk() {
+        let k = request.resource.data.diff(resource.data).affectedKeys();
+        return (!k.hasAny(['startAt']) || isManager())
+          && (!k.hasAny(['endAt']) || !('endAt' in request.resource.data) || request.resource.data.endAt == request.time)
+          && (!k.hasAny(['deviceOnAt']) || request.resource.data.deviceOnAt == null || request.resource.data.deviceOnAt == request.time)
+          && (!k.hasAny(['deviceOffAt']) || !('deviceOffAt' in request.resource.data) || request.resource.data.deviceOffAt == request.time);
+      }
+      allow read: if canIncRead();
+      allow create: if canInc() && request.resource.data.startAt == request.time
+        && request.resource.data.status == 'open';
+      allow update: if canInc() && resource.data.status != 'closed' && timesOk()
+        // السداد اللاحق للمتبقي على جلسة مغلقة
+        || (canInc() && resource.data.status == 'closed'
+            && onlyChanges(['debtPaid', 'eligiblePending', 'debtPayments', 'prints']));
+      allow delete: if false;
+    }
+    // أقفال المقاعد والأجهزة والأشخاص وفترات القاعة (تمنع الحجز المزدوج)
+    match /inc_locks/{id} {
+      allow read: if canIncRead();
+      allow create: if canInc() && !exists(/databases/$(database)/documents/inc_locks/$(id));
+      allow delete: if canInc();
+      allow update: if false;
+    }
+    match /inc_bookings/{id} {
+      allow read: if canIncRead();
+      allow create, update: if canInc();
+      allow delete: if isManager();
+    }
+
+    /* ======================= البوفيه ======================= */
+
+    match /buf_items/{id} {
+      allow read: if canIncRead();
+      allow create, update: if canInc();
+      allow delete: if isManager();
+    }
+    match /buf_purchases/{id} {
+      allow read: if canIncRead();
+      allow create: if canInc();
+      allow update, delete: if isManager();
+    }
+    match /buf_attachments/{id} {
+      allow read: if canIncRead();
+      allow create: if canInc() && request.resource.data.data.size() < 1000000;
+      allow update, delete: if isManager();
+    }
+    // الجرد: المسودة تعدل، والمعتمد لا يعدل
+    match /buf_counts/{id} {
+      allow read: if canIncRead();
+      allow create: if canInc();
+      allow update: if canInc() && resource.data.status == 'draft';
+      allow delete: if canInc() && resource.data.status == 'draft';
+    }
+    match /buf_moves/{id} {
+      allow read: if canIncRead();
+      allow create: if canInc();
+      allow update, delete: if false;
+    }
+    match /buf_state/{id} {
+      allow read: if canIncRead();
+      allow create, update: if canInc();
+    }
+
+    /* ======================= استيراد كشوف البنوك ======================= */
+
+    // مفاتيح منع التكرار: تُنشأ مرة واحدة ولا تعدل
+    match /import_keys/{key} {
+      allow read: if canFinRead();
+      allow create: if (canFinWrite() || isAgent()) && !exists(/databases/$(database)/documents/import_keys/$(key));
+      allow delete: if isManager();
+      allow update: if false;
+    }
+    match /imports/{id} {
+      allow read: if canFinRead();
+      allow create, update: if canFinWrite() || isAgent();
+      allow delete: if isManager();
     }
   }
 }

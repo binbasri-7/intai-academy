@@ -30,10 +30,13 @@ import type {
   UserProfile,
 } from './types';
 import { nowISO } from './format';
-import { ACC, cashAccountFor, cutoffOf, isPendingCash, makeEntry, revenueAccountFor, simpleLines } from './finance';
+import { ACC, cashAccountFor, cutoffOf, makeEntry, revenueAccountFor, simpleLines } from './finance';
 
-/** من يثبت مباشرة في المالية؛ غيرهم (مسؤول التسجيل والسكرتير) تبقى مبالغهم معلقة حتى التثبيت */
-export const postsDirectly = (role?: Role) => !!role && ['admin', 'deputy', 'accountant'].includes(role);
+/**
+ * كل عملية مالية جديدة تُنشأ مسودة (معلقة) مهما كان دور منشئها، وتُعتمد صراحة من المحاسب
+ * أو الإدارة أو نائب المدير من شاشة "بانتظار التثبيت". تحديد الصندوق آلي، والاعتماد منفصل عنه.
+ */
+export const postsDirectly = (_role?: Role) => false;
 import { markDirty } from './session';
 
 const clean = <T extends object>(o: T) =>
@@ -125,6 +128,7 @@ export async function enrollStudent(
     studentId: student.id,
     studentName: student.name,
     studentPhone: student.phone || '',
+    ...(student.customerId ? { customerId: student.customerId } : {}),
     trainerId: course.trainerId || '',
     createdAt: nowISO(),
     createdBy: by,
@@ -196,9 +200,9 @@ export async function addCoursePayment(
       const entryId = `pay_${accountId}_${pid}`;
       p.entryId = entryId;
       const cash = cashAccountFor(p.method, settings);
-      // ما يسجله مسؤول التسجيل/السكرتير، أو ما طريقته غير النقد والمشقاص، يبقى معلقا حتى التثبيت
-      const status = postsDirectly(role) && !isPendingCash(cash) ? 'posted' : 'draft';
-      if (status === 'draft') p.pending = true;
+      const status = 'draft';
+      p.pending = true;
+      p.payerName = enrollment.studentName;
       tx.set(
         doc(db, 'fin_entries', entryId),
         makeEntry({
@@ -263,13 +267,13 @@ export async function linkExistingPayment(
         notes: `رسوم ${course.name}${p.note ? ' - ' + p.note : ''}`,
         ref: p.note,
         source: 'course',
-        status: isPendingCash(cash) ? 'draft' : 'posted',
+        status: 'draft',
         by: p.by,
         links: { courseId: course.id, studentId: enrollment.studentId, enrollmentId: accountId, paymentId: p.id },
       })
     );
     p.entryId = entryId;
-    if (isPendingCash(cash)) p.pending = true;
+    p.pending = true;
     payments[index] = p;
     tx.update(accRef, { payments, updatedAt: nowISO() });
     return true;
@@ -299,12 +303,12 @@ export async function linkExistingSale(saleId: string, settings: Settings) {
         person: sale.buyer,
         notes: `بيع ${sale.productName} (${sale.qty})`,
         source: 'sale',
-        status: isPendingCash(cash) ? 'draft' : 'posted',
+        status: 'draft',
         by: sale.by,
         links: { saleId },
       })
     );
-    tx.update(sRef, { receipts: [{ no, amount: sale.paid, date: sale.date, method: sale.method, entryId, ...(isPendingCash(cash) ? { pending: true } : {}) }] });
+    tx.update(sRef, { receipts: [{ no, amount: sale.paid, date: sale.date, method: sale.method, entryId, pending: true, payerName: sale.buyer }] });
     return true;
   });
 }
@@ -384,7 +388,7 @@ export async function addSaleReceipt(saleId: string, amount: number, method: str
     let pending = false;
     if (linked) {
       const cash = cashAccountFor(method, settings);
-      pending = !(postsDirectly(role) && !isPendingCash(cash));
+      pending = true;
       tx.set(
         doc(db, 'fin_entries', entryId),
         makeEntry({
@@ -404,7 +408,7 @@ export async function addSaleReceipt(saleId: string, amount: number, method: str
     }
     tx.update(sRef, {
       paid: (sale.paid || 0) + amount,
-      receipts: [...receipts, { no, amount, date, method, entryId, ...(pending ? { pending: true } : {}) }],
+      receipts: [...receipts, { no, amount, date, method, entryId, payerName: sale.buyer, ...(pending ? { pending: true } : {}) }],
     });
   });
   markDirty();

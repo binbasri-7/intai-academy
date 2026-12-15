@@ -56,28 +56,34 @@ export async function updateEntry(e: FinEntry, d: EntryDraft, profile: { name: s
   markDirty();
 }
 
+/** مرجع المصدر التشغيلي للقيد (الدفعة/البيعة/الطلب/الدين) */
+function sourceRef(links: FinEntry['links']) {
+  const l = links || {};
+  if (l.enrollmentId) return { ref: doc(db, 'accounts', l.enrollmentId), field: 'payments' as const };
+  if (l.saleId) return { ref: doc(db, 'sales', l.saleId), field: 'receipts' as const };
+  if (l.orderId) return { ref: doc(db, 'orders', l.orderId), field: 'receipts' as const };
+  if (l.debtId) return { ref: doc(db, 'debts', l.debtId), field: 'payments' as const };
+  return null;
+}
+
 /**
- * تثبيت قيد معلق (مسودة): يأخذ رقمه المتسلسل إن لم يكن له رقم، ويمكن تحديد الصندوق الذي سقط فيه
- * المبلغ (للمبالغ المعلقة). ويُزال وسم "معلق" من الدفعة/البيعة/الطلب الأصلي.
+ * تثبيت قيد معلق (مسودة) باعتماد صريح من المحاسب أو الإدارة أو نائب المدير: يأخذ رقمه المتسلسل
+ * إن لم يكن له رقم، ويمكن تحديد الصندوق. يُحدَّث نفس المرجع (لا يُنشأ سند جديد) ويُزال وسم "معلق"
+ * من الدفعة/البيعة/الطلب/الدين الأصلي.
  */
 export async function approveEntry(id: string, by: string, opts?: { cashAccount?: string }) {
   await runTransaction(db, async (tx) => {
     const eRef = doc(db, 'fin_entries', id);
     const cRef = doc(db, 'counters', 'fin');
     const [e, c] = await Promise.all([tx.get(eRef), tx.get(cRef)]);
+    if (!e.exists()) throw new Error('القيد غير موجود');
     const data = e.data() as FinEntry;
-    const links = data.links || {};
-    // قراءة المصدر قبل أي كتابة (شرط المعاملات)
-    const srcRef = links.enrollmentId
-      ? doc(db, 'accounts', links.enrollmentId)
-      : links.saleId
-        ? doc(db, 'sales', links.saleId)
-        : links.orderId
-          ? doc(db, 'orders', links.orderId)
-          : null;
-    const src = srcRef ? await tx.get(srcRef) : null;
+    if (data.status === 'posted') return; // آمن للتكرار (نقرتان أو جهازان)
+    if (data.status === 'rejected') throw new Error('القيد مرفوض. أعد فتحه للمعالجة أولا.');
+    const src = sourceRef(data.links);
+    const srcSnap = src ? await tx.get(src.ref) : null;
 
-    const patch: Record<string, any> = { status: 'posted', approvedBy: by, updatedAt: nowISO() };
+    const patch: Record<string, any> = { status: 'posted', approvedBy: by, approvedAt: nowISO(), updatedAt: nowISO() };
     if (!data.number && c.exists()) {
       const f = counterField(data.type);
       patch.number = c.data()[f];
@@ -90,13 +96,54 @@ export async function approveEntry(id: string, by: string, opts?: { cashAccount?
     }
     tx.update(eRef, patch);
 
-    if (srcRef && src?.exists()) {
-      const d = src.data() as any;
-      if (links.enrollmentId) {
-        tx.update(srcRef, { payments: (d.payments || []).map((p: any) => (p.entryId === id ? { ...p, pending: false, ...(patch.number ? { receiptNo: p.receiptNo || patch.number } : {}) } : p)) });
-      } else {
-        tx.update(srcRef, { receipts: (d.receipts || []).map((r: any) => (r.entryId === id ? { ...r, pending: false } : r)) });
-      }
+    if (src && srcSnap?.exists()) {
+      const d = srcSnap.data() as any;
+      tx.update(src.ref, {
+        [src.field]: (d[src.field] || []).map((p: any) =>
+          p.entryId === id ? { ...p, pending: false, rejected: false, ...(patch.number && src.field === 'payments' && 'receiptNo' in p ? { receiptNo: p.receiptNo || patch.number } : {}) } : p
+        ),
+      });
+    }
+  });
+  markDirty();
+}
+
+/**
+ * رفض قيد معلق بسبب إلزامي: لا يُحذف الأصل، ويُوسم المصدر التشغيلي "مرفوض" مع السبب
+ * ليظهر للإدارة والمالك للمعالجة (تصحيح ثم إعادة فتح، أو حذف من الإدارة).
+ */
+export async function rejectEntry(id: string, by: string, reason: string) {
+  if (!reason.trim()) throw new Error('سبب الرفض إلزامي');
+  await runTransaction(db, async (tx) => {
+    const eRef = doc(db, 'fin_entries', id);
+    const e = await tx.get(eRef);
+    if (!e.exists()) throw new Error('القيد غير موجود');
+    const data = e.data() as FinEntry;
+    if (data.status !== 'draft') throw new Error('يُرفض القيد المعلق فقط');
+    const src = sourceRef(data.links);
+    const srcSnap = src ? await tx.get(src.ref) : null;
+    tx.update(eRef, { status: 'rejected', rejectedBy: by, rejectedAt: nowISO(), rejectReason: reason.trim(), updatedAt: nowISO() });
+    if (src && srcSnap?.exists()) {
+      const d = srcSnap.data() as any;
+      tx.update(src.ref, { [src.field]: (d[src.field] || []).map((p: any) => (p.entryId === id ? { ...p, rejected: true, rejectReason: reason.trim() } : p)) });
+    }
+  });
+  markDirty();
+}
+
+/** إعادة قيد مرفوض إلى المعلق بعد معالجته */
+export async function reopenEntry(id: string, by: string) {
+  await runTransaction(db, async (tx) => {
+    const eRef = doc(db, 'fin_entries', id);
+    const e = await tx.get(eRef);
+    const data = e.data() as FinEntry;
+    if (data.status !== 'rejected') return;
+    const src = sourceRef(data.links);
+    const srcSnap = src ? await tx.get(src.ref) : null;
+    tx.update(eRef, { status: 'draft', reopenedBy: by, updatedAt: nowISO() });
+    if (src && srcSnap?.exists()) {
+      const d = srcSnap.data() as any;
+      tx.update(src.ref, { [src.field]: (d[src.field] || []).map((p: any) => (p.entryId === id ? { ...p, rejected: false, pending: true } : p)) });
     }
   });
   markDirty();

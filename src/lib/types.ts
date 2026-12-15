@@ -27,6 +27,8 @@ export interface Student {
   idNumber?: string;
   qualification?: string;
   notes?: string;
+  /** العميل الموحد المرتبط (السجل الرئيسي للبيانات الشخصية) */
+  customerId?: string;
   createdAt: string;
   createdBy?: string;
   updatedAt?: string;
@@ -55,6 +57,11 @@ export interface Course {
   /** الجهة المستفيدة (عميل: شركة/مدرسة/مؤسسة) إذا كانت الدورة مقدمة لها */
   customerId?: string;
   customerName?: string;
+  /** تستخدم الدورة قاعة الاجتماعات (تمنع حجز القاعة في الحاضنة وقت الدورة) */
+  usesMeetingRoom?: boolean;
+  /** وقت بداية ونهاية الدورة HH:MM (للتعارض مع حجز القاعة) */
+  startTime?: string;
+  endTime?: string;
   source?: 'archive';
   notes?: string;
   createdAt: string;
@@ -68,6 +75,8 @@ export interface Enrollment {
   studentId: string;
   studentName: string;
   studentPhone: string;
+  /** العميل الموحد (يبقى studentId للتوافق) */
+  customerId?: string;
   trainerId: string;
   createdAt: string;
   createdBy?: string;
@@ -84,6 +93,11 @@ export interface Payment {
   archiveRef?: string;
   /** بانتظار تثبيت المحاسب أو الإدارة في المالية */
   pending?: boolean;
+  /** رفض المحاسب السند (مع السبب) — تبقى الدفعة للمعالجة ولا تُحذف */
+  rejected?: boolean;
+  rejectReason?: string;
+  /** اسم الدافع كما كان وقت السند (لا يتغير بتعديل بيانات العميل لاحقا) */
+  payerName?: string;
   amount: number;
   date: string;
   method: string;
@@ -100,6 +114,9 @@ export interface Account {
   price: number;
   discount: number;
   discountReason?: string;
+  /** الجهة الدافعة إن اختلفت عن الطالب المستفيد (شركة/جهة) */
+  payerId?: string;
+  payerName?: string;
   payments: Payment[];
   updatedAt?: string;
 }
@@ -158,6 +175,9 @@ export interface SaleReceipt {
   method: string;
   entryId: string;
   pending?: boolean;
+  rejected?: boolean;
+  rejectReason?: string;
+  payerName?: string;
 }
 
 export interface Settings {
@@ -200,7 +220,8 @@ export interface FinAccount {
 }
 
 export type EntryType = 'receipt' | 'payment' | 'journal' | 'compound' | 'transfer' | 'exchange' | 'opening';
-export type EntrySource = 'archive' | 'manual' | 'course' | 'sale' | 'service' | 'bank' | 'opening';
+export type EntrySource = 'archive' | 'manual' | 'course' | 'sale' | 'service' | 'bank' | 'opening' | 'incubator' | 'buffet' | 'adjustment';
+export type EntryStatus = 'posted' | 'draft' | 'rejected';
 
 export interface EntryLine {
   account: string;
@@ -211,6 +232,8 @@ export interface EntryLine {
   /** المعادل بالريال السعودي (العملة الأساسية) وقت التسجيل */
   base?: number;
   note?: string;
+  /** الحساب الأصلي قبل دمج الحسابات (للأثر) */
+  origAccount?: string;
 }
 
 /** قيد/سند مالي واحد */
@@ -236,14 +259,27 @@ export interface FinEntry {
   notes?: string;
   ref?: string;
   source: EntrySource;
-  status: 'posted' | 'draft';
+  status: EntryStatus;
   by: string;
   createdAt: string;
   updatedAt?: string;
   approvedBy?: string;
+  approvedAt?: string;
+  rejectedBy?: string;
+  rejectedAt?: string;
+  rejectReason?: string;
+  /** هوية مصدر الاستيراد (مستقلة عن الصندوق): المصدر|الحساب الأصلي|العملة */
+  importSource?: string;
+  importBatch?: string;
+  /** مفتاح القفل الثابت للحركة المستوردة */
+  importKey?: string;
+  /** طريقة الدفع الأصلية كما كُتبت */
+  method?: string;
+  /** وُسمت مكررا محتملا: لا تدخل التثبيت الجماعي */
+  dupFlag?: string;
   /** القيمة بالريال السعودي كما في النظام القديم (للأرشيف) */
   archiveSAR?: number;
-  links?: { courseId?: string; studentId?: string; enrollmentId?: string; paymentId?: string; saleId?: string; debtId?: string; orderId?: string; customerId?: string };
+  links?: { courseId?: string; studentId?: string; enrollmentId?: string; paymentId?: string; saleId?: string; debtId?: string; orderId?: string; customerId?: string; sessionId?: string; incMoveId?: string; bufId?: string; bankEntryId?: string };
 }
 
 /** الرصيد لكل حساب: بكل عملة أصلية + المفتاح BASE للمعادل بالسعودي */
@@ -307,6 +343,7 @@ export interface DebtPayment {
   cashAccount: string;
   by: string;
   entryId?: string;
+  pending?: boolean;
   note?: string;
 }
 
@@ -316,6 +353,10 @@ export interface Debt {
   direction: 'in' | 'out';
   party: string;
   phone?: string;
+  /** العميل الموحد إن كان الدين لعميل */
+  customerId?: string;
+  /** الدين ناشئ عن مصدر آخر (جلسة حاضنة/بيعة...) فلا يُحسب مرتين في المطلوب تحصيله */
+  originRef?: string;
   amount: number;
   currency: FinCurrency;
   reason: string;
@@ -336,6 +377,18 @@ export interface Customer {
   id: string;
   name: string;
   phone: string;
+  /** رقم العميل المتسلسل */
+  customerNo?: number;
+  whatsapp?: string;
+  gender?: string;
+  idNumber?: string;
+  qualification?: string;
+  /** مفاتيح البحث المطبعة */
+  phoneKey?: string;
+  nameKey?: string;
+  /** معرفات سجلات الطالب القديمة المرتبطة بهذا العميل */
+  studentIds?: string[];
+  updatedAt?: string;
   /** فرد / شركة / جهة حكومية / مدرسة / مؤسسة */
   type: string;
   /** الشخص المسؤول في الجهة */
@@ -355,6 +408,9 @@ export interface OrderReceipt {
   entryId?: string;
   archiveRef?: string;
   pending?: boolean;
+  rejected?: boolean;
+  rejectReason?: string;
+  payerName?: string;
 }
 
 /** طلب خدمة لعميل (اشتراك، استشارة، إعلان...) */

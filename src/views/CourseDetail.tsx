@@ -16,11 +16,12 @@ import {
   num,
   today,
   weekdayName,
+  normalize,
 } from '../lib/format';
 import { exportExcel, exportPdf, type Report } from '../lib/exporter';
 import type { Account, AttendanceDay, Course, Currency, Enrollment, Mark } from '../lib/types';
 import { go } from '../lib/hooks';
-import { Badge, Button, Card, Empty, PageHeader, Table, Tabs, Td, cx, errorText, toast } from '../ui';
+import { Badge, Button, Card, Empty, Input, PageHeader, Table, Tabs, Td, cx, errorText, toast } from '../ui';
 import { statusTone, useMyCourses } from './Courses';
 import CourseForm from './CourseForm';
 import EnrollModal from './EnrollModal';
@@ -47,7 +48,13 @@ export default function CourseDetail({ id }: { id: string }) {
     trainer ? [['courseId', id], ['trainerId', profile!.id]] : [['courseId', id]],
     seesAttendance
   );
-  const [tab, setTab] = useState<Tab>(trainer ? 'attend' : 'students');
+  // يُحفظ التبويب لكل دورة حتى يعود إليه الموظف بعد فتح ملف العميل
+  const tabKey = `intai:courseTab:${id}`;
+  const [tab, setTabState] = useState<Tab>(() => (sessionStorage.getItem(tabKey) as Tab) || (trainer ? 'attend' : 'students'));
+  const setTab = (t: Tab) => {
+    sessionStorage.setItem(tabKey, t);
+    setTabState(t);
+  };
   const [edit, setEdit] = useState(false);
 
   if (courses.loading || (!course && courses.error)) return <Empty>جار التحميل…</Empty>;
@@ -154,6 +161,23 @@ function Roster({
   const finance = can.fees(role);
   const [enroll, setEnroll] = useState(false);
   const [acc, setAcc] = useState<Enrollment | null>(null);
+  const qKey = `intai:rosterQ:${course.id}`;
+  const [q, setQState] = useState(() => sessionStorage.getItem(qKey) || '');
+  const setQ = (v: string) => {
+    sessionStorage.setItem(qKey, v);
+    setQState(v);
+  };
+  const shown = useMemo(() => {
+    const n = normalize(q);
+    return n ? roster.filter((e) => normalize(e.studentName).includes(n) || (e.studentPhone || '').includes(q.trim())) : roster;
+  }, [roster, q]);
+  // ملف العميل الكامل لمن يملك صلاحية العملاء (المدرب لا يحصل على بيانات إضافية)
+  const canProfile = can.staff(role) || role === 'accountant';
+  const openProfile = (e: Enrollment) => {
+    if (!e.customerId) return toast('هذا الطالب لم يُربط بسجل عميل بعد (توحيد العملاء من الإدارة).', true);
+    sessionStorage.setItem('intai:return', `courses/${course.id}`);
+    go(`customers/${e.customerId}`);
+  };
 
   const totals = useMemo(() => {
     const t: Record<Currency, { due: number; paid: number; remaining: number }> = {
@@ -204,6 +228,11 @@ function Roster({
           </div>
           {can.staff(role) && <Button onClick={() => setEnroll(true)}>تسجيل طالب في الدورة</Button>}
         </div>
+        {roster.length > 5 && (
+          <div className="border-b border-line p-3">
+            <Input placeholder="بحث في طلاب الدورة" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+        )}
         {roster.length === 0 ? (
           <Empty>لا يوجد طلاب مسجلون في هذه الدورة بعد.</Empty>
         ) : (
@@ -214,14 +243,22 @@ function Roster({
                 : ['م', 'الطالب', 'الجوال', 'الحضور']
             }
           >
-            {roster.map((e, i) => {
+            {shown.map((e, i) => {
               const a = accMap.get(e.id);
               const t = accountTotals(a);
               const s = studentStats(e.studentId, course, attByDay);
               return (
                 <tr key={e.id}>
                   <Td className="text-muted">{i + 1}</Td>
-                  <Td className="font-bold">{e.studentName}</Td>
+                  <Td className="font-bold">
+                    {canProfile ? (
+                      <button className="text-right underline-offset-4 hover:text-brand hover:underline" onClick={() => openProfile(e)}>
+                        {e.studentName}
+                      </button>
+                    ) : (
+                      e.studentName
+                    )}
+                  </Td>
                   <Td className="ltr whitespace-nowrap">{e.studentPhone}</Td>
                   <Td className="whitespace-nowrap">{s.rate === null ? '—' : `${s.rate}%`}</Td>
                   {finance && (

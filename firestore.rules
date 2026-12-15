@@ -128,12 +128,22 @@ service cloud.firestore {
 
     // عدادات أرقام السندات. الموظفون يزيدون عداد سندات القبض بواحد فقط
     match /counters/{id} {
-      allow read: if canFees() || canFinRead();
-      allow create: if canFinWrite();
+      allow read: if canFees() || canFinRead() || isStaff();
+      allow create: if canFinWrite()
+        || (isStaff() && id == 'customers' && request.resource.data.next is int);
       allow update: if canFinWrite()
         || (canFees() && id == 'fin'
             && onlyChanges(['receipt'])
-            && request.resource.data.receipt == resource.data.receipt + 1);
+            && request.resource.data.receipt == resource.data.receipt + 1)
+        // رقم العميل المتسلسل: يزيد فقط (الإدارة تحجز دفعة عند الترحيل)
+        || (isStaff() && id == 'customers'
+            && request.resource.data.next == resource.data.next + 1)
+        || (isAdmin() && id == 'customers' && request.resource.data.next > resource.data.next);
+    }
+
+    // سجلات الترحيل (للتراجع) — الإدارة فقط
+    match /migrations/{id} {
+      allow read, write: if isAdmin();
     }
 
     // دليل العملات وأسعار صرفها (العملة الأساسية الريال السعودي)

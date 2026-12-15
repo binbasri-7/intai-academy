@@ -3,11 +3,15 @@ import { useAuth } from '../lib/auth';
 import { useCollection } from '../lib/store';
 import { go, useSettings } from '../lib/hooks';
 import { can } from '../lib/roles';
-import { addOrder, addOrderReceipt, deleteOrder, saveCustomer, servicesOf } from '../lib/ops';
+import { addOrder, addOrderReceipt, deleteOrder, servicesOf } from '../lib/ops';
+import { createCustomer, updatePerson } from '../lib/peopleApi';
+import { findCandidates, latinDigits, phoneKey, TRAIT_LABEL, type Trait } from '../lib/people';
+import CustomerMerge from './CustomerMerge';
 import { CURRENCY_LABEL, CURRENCY_NAME, fmtDate, money, normalize, num, reminderMessage, today, waLink } from '../lib/format';
 import { amountInWords, revenueAccountFor } from '../lib/finance';
 import { exportExcel, exportPdf, exportReceipt, type Report } from '../lib/exporter';
-import type { Course, Customer, Enrollment, FinCurrency, Order, Sale } from '../lib/types';
+import type { Account, Course, Customer, Enrollment, FinCurrency, Order, Sale, Student } from '../lib/types';
+import { accountTotals } from '../lib/format';
 import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Select, Table, Tabs, Td, Textarea, errorText, toast } from '../ui';
 
 export const CUSTOMER_TYPES = ['فرد', 'شركة', 'مدرسة', 'مؤسسة', 'جهة حكومية', 'جمعية', 'برنامج'];
@@ -34,6 +38,14 @@ export function customerRemaining(c: Customer, orders: Order[], sales: Sale[]) {
 }
 
 export default function Customers({ id }: { id?: string }) {
+  const { profile } = useAuth();
+  if (id === '_merge') return can.migrate(profile?.role) ? (
+    <>
+      <button onClick={() => go('customers')} className="mb-3 text-sm font-bold text-muted hover:text-ink">‹ العملاء</button>
+      <PageHeader title="توحيد العملاء" subtitle="ربط سجلات الطلاب بسجل العميل الموحد بالمعاينة" />
+      <CustomerMerge />
+    </>
+  ) : <Empty>هذه الشاشة للإدارة فقط.</Empty>;
   if (id) return <CustomerPage id={id} />;
   return <CustomerList />;
 }
@@ -48,9 +60,18 @@ function CustomerList() {
 
   const list = useMemo(() => {
     const n = normalize(q);
+    // البحث بالاسم أو الجوال (بعد تطبيع الأرقام العربية ورمز الدولة والمسافات) أو رقم العميل
+    const pk = phoneKey(q);
+    const no = Number(latinDigits(q.trim()));
     return customers.data
       .filter((c) => !type || c.type === type)
-      .filter((c) => !n || normalize(`${c.name} ${c.contact || ''}`).includes(n) || (c.phone || '').includes(q.trim()))
+      .filter(
+        (c) =>
+          !n ||
+          normalize(`${c.name} ${c.contact || ''}`).includes(n) ||
+          (pk && (phoneKey(c.phone).includes(pk) || phoneKey(c.whatsapp).includes(pk))) ||
+          (no && c.customerNo === no)
+      )
       .sort((a, b) => a.name.localeCompare(b.name, 'ar'));
   }, [customers.data, q, type]);
 
@@ -80,13 +101,14 @@ function CustomerList() {
           <>
             <Button variant="outline" onClick={() => exportPdf(report(), settings)}>تصدير PDF</Button>
             <Button variant="outline" onClick={() => exportExcel(report(), settings)}>تصدير Excel</Button>
+            {can.migrate(profile?.role) && <Button variant="outline" onClick={() => go('customers/_merge')}>توحيد العملاء</Button>}
             {can.staff(profile?.role) && <Button onClick={() => setForm(true)}>إضافة عميل</Button>}
           </>
         }
       />
       <Card>
         <div className="flex flex-wrap gap-2 border-b border-line p-3">
-          <Input className="sm:max-w-sm" placeholder="بحث بالاسم أو الجوال" value={q} onChange={(e) => setQ(e.target.value)} />
+          <Input className="sm:max-w-sm" placeholder="بحث بالاسم أو الجوال أو رقم العميل" value={q} onChange={(e) => setQ(e.target.value)} />
           <Select value={type} onChange={(e) => setType(e.target.value)} className="sm:w-40">
             <option value="">كل الأنواع</option>
             {CUSTOMER_TYPES.map((t) => <option key={t}>{t}</option>)}
@@ -104,7 +126,10 @@ function CustomerList() {
                 <tr key={c.id} className="cursor-pointer hover:bg-paper/50" onClick={() => go(`customers/${c.id}`)}>
                   <Td>
                     <div className="font-bold">{c.name}</div>
-                    {c.contact && <div className="text-xs text-muted">{c.contact}</div>}
+                    <div className="text-xs text-muted">
+                      {c.customerNo ? `رقم ${c.customerNo}` : ''}
+                      {c.contact ? ` · ${c.contact}` : ''}
+                    </div>
                   </Td>
                   <Td><Badge tone={c.type === 'فرد' ? 'gray' : 'blue'}>{c.type}</Badge></Td>
                   <Td className="ltr whitespace-nowrap text-right">{c.phone}</Td>
@@ -129,12 +154,19 @@ export function CustomerForm({ customer, onClose, onSaved }: { customer?: Custom
   const all = useCollection<Customer>('customers');
   const [f, setF] = useState<Partial<Customer>>(customer || { name: '', phone: '', type: 'فرد', contact: '', city: '', notes: '' });
   const [busy, setBusy] = useState(false);
-  const dup = !customer && f.name && all.data.find((c) => normalize(c.name) === normalize(f.name || ''));
+  const cands = useMemo(
+    () => (f.name && f.name.trim().length >= 3 ? findCandidates({ name: f.name, phone: f.phone, whatsapp: f.whatsapp, idNumber: f.idNumber }, all.data.filter((c) => c.id !== customer?.id)).slice(0, 4) : []),
+    [f.name, f.phone, f.whatsapp, f.idNumber, all.data, customer]
+  );
   const submit = async () => {
     if (!f.name?.trim()) return toast('اكتب اسم العميل', true);
+    if (!customer && cands.some((c) => c.level === 'exact') && !window.confirm('يوجد عميل مطابق تماما. إنشاء عميل جديد رغم ذلك؟')) return;
     setBusy(true);
     try {
-      const id = await saveCustomer({ id: profile!.id, name: profile!.name }, { ...f, name: f.name.trim(), phone: (f.phone || '').trim() } as Customer);
+      const data = { ...f, name: f.name.trim(), phone: (f.phone || '').trim() } as Customer;
+      let id = customer?.id;
+      if (id) await updatePerson(id, data);
+      else id = (await createCustomer(profile!.name, data)).id;
       toast('تم الحفظ');
       onSaved?.(id!);
       onClose();
@@ -158,7 +190,20 @@ export function CustomerForm({ customer, onClose, onSaved }: { customer?: Custom
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="اسم العميل / الجهة" className="sm:col-span-2">
           <Input value={f.name || ''} onChange={(e) => setF({ ...f, name: e.target.value })} autoFocus />
-          {dup && <span className="mt-1 block text-xs font-bold text-amber-700">يوجد عميل بنفس الاسم مسبقا: {dup.name}</span>}
+          {cands.length > 0 && (
+            <div className="mt-2 space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs">
+              <div className="font-bold text-amber-800">سجلات محتملة لنفس الشخص (لا دمج آلي):</div>
+              {cands.map((c) => (
+                <div key={c.person.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-white p-1.5">
+                  <span>
+                    <b>{c.person.name}</b> {c.person.customerNo ? `(رقم ${c.person.customerNo})` : ''} <span className="text-emerald-700">{c.reasons.join('، ')}</span>
+                    {c.conflicts.length > 0 && <span className="text-red-700"> · {c.conflicts.join('، ')}</span>}
+                  </span>
+                  {!customer && <Button size="sm" variant="ghost" onClick={() => { onClose(); go(`customers/${c.person.id}`); }}>فتح</Button>}
+                </div>
+              ))}
+            </div>
+          )}
         </Field>
         <Field label="النوع">
           <Select value={f.type} onChange={(e) => setF({ ...f, type: e.target.value })}>
@@ -174,6 +219,22 @@ export function CustomerForm({ customer, onClose, onSaved }: { customer?: Custom
         <Field label="المدينة">
           <Input value={f.city || ''} onChange={(e) => setF({ ...f, city: e.target.value })} />
         </Field>
+        <Field label="رقم الواتساب (إن اختلف)">
+          <Input className="ltr" inputMode="tel" value={f.whatsapp || ''} onChange={(e) => setF({ ...f, whatsapp: e.target.value })} />
+        </Field>
+        <Field label="الجنس">
+          <Select value={f.gender || ''} onChange={(e) => setF({ ...f, gender: e.target.value })}>
+            <option value="">—</option>
+            <option>ذكر</option>
+            <option>أنثى</option>
+          </Select>
+        </Field>
+        <Field label="رقم الهوية">
+          <Input className="ltr" value={f.idNumber || ''} onChange={(e) => setF({ ...f, idNumber: e.target.value })} />
+        </Field>
+        <Field label="المؤهل / الوظيفة">
+          <Input value={f.qualification || ''} onChange={(e) => setF({ ...f, qualification: e.target.value })} />
+        </Field>
         <Field label="ملاحظات" className="sm:col-span-2">
           <Textarea value={f.notes || ''} onChange={(e) => setF({ ...f, notes: e.target.value })} />
         </Field>
@@ -182,7 +243,7 @@ export function CustomerForm({ customer, onClose, onSaved }: { customer?: Custom
   );
 }
 
-type Tab = 'courses' | 'orders' | 'products';
+type Tab = 'student' | 'courses' | 'orders' | 'products' | 'incubator';
 
 function CustomerPage({ id }: { id: string }) {
   const { profile } = useAuth();
@@ -190,8 +251,12 @@ function CustomerPage({ id }: { id: string }) {
   const settings = useSettings();
   const { customers, orders, courses, sales } = useCustomerData();
   const enrollments = useCollection<Enrollment>('enrollments');
+  const students = useCollection<Student>('students', [['customerId', id]]);
+  const accounts = useCollection<Account>('accounts', [], can.fees(role));
+  const members = useCollection<{ id: string; customerId: string; memberNo: number; active: boolean }>('inc_members', [['customerId', id]], can.incubator(role));
   const c = customers.data.find((x) => x.id === id);
-  const [tab, setTab] = useState<Tab>('courses');
+  const [tab, setTab] = useState<Tab>('student');
+  const back = sessionStorage.getItem('intai:return');
   const [edit, setEdit] = useState(false);
   const [order, setOrder] = useState(false);
   const [collect, setCollect] = useState<Order | null>(null);
@@ -205,7 +270,24 @@ function CustomerPage({ id }: { id: string }) {
   const myCourses = courses.data
     .filter((x) => x.customerId === id || orderCourses.has(x.id))
     .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''));
-  const mySales = sales.data.filter((s) => s.customerId === id || (!s.customerId && normalize(s.buyer) === normalize(c.name)));
+  // المبيعات المرتبطة بمعرف العميل فقط (لا نسب بالاسم)
+  const mySales = sales.data.filter((s) => s.customerId === id);
+  const sids = new Set([...(c.studentIds || []), ...students.data.map((s) => s.id)]);
+  const myEnr = enrollments.data.filter((e) => e.customerId === id || sids.has(e.studentId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const accMap = new Map(accounts.data.map((a) => [a.id, a]));
+  const courseMap = new Map(courses.data.map((x) => [x.id, x]));
+  const activeCourse = (e: Enrollment) => ['open', 'running'].includes(courseMap.get(e.courseId)?.status || '');
+  const traits: { t: Trait; active: boolean }[] = [];
+  if (myEnr.length) traits.push({ t: 'student', active: myEnr.some(activeCourse) });
+  if (mySales.length) traits.push({ t: 'buyer', active: mySales.some((s) => s.total > s.paid) });
+  if (myOrders.length) traits.push({ t: 'services', active: myOrders.some((o) => o.total > o.paid) });
+  if (members.data.length) traits.push({ t: 'incubator', active: members.data.some((m) => m.active) });
+  if (c.type && c.type !== 'فرد') traits.push({ t: 'company', active: true });
+  const studentRem: Totals = {};
+  myEnr.forEach((e) => {
+    const a = accMap.get(e.id);
+    if (a) addTo(studentRem, a.currency, accountTotals(a).remaining);
+  });
   const billed: Totals = {};
   const paid: Totals = {};
   myOrders.forEach((o) => (addTo(billed, o.currency, o.total), addTo(paid, o.currency, o.paid)));
@@ -257,12 +339,24 @@ function CustomerPage({ id }: { id: string }) {
 
   return (
     <>
-      <button onClick={() => go('customers')} className="mb-3 text-sm font-bold text-muted hover:text-ink">‹ العملاء</button>
+      <button
+        onClick={() => {
+          sessionStorage.removeItem('intai:return');
+          go(back || 'customers');
+        }}
+        className="mb-3 text-sm font-bold text-muted hover:text-ink"
+      >
+        ‹ {back ? 'العودة إلى الدورة' : 'العملاء'}
+      </button>
       <PageHeader
         title={c.name}
         subtitle={
           <span className="flex flex-wrap items-center gap-2">
+            {c.customerNo && <Badge>عميل رقم {c.customerNo}</Badge>}
             <Badge tone="blue">{c.type}</Badge>
+            {traits.map((x) => (
+              <Badge key={x.t} tone={x.active ? 'green' : 'gray'}>{TRAIT_LABEL[x.t]}{x.active ? '' : ' (سابق)'}</Badge>
+            ))}
             {c.contact && <span>المسؤول: {c.contact}</span>}
             {c.phone && (
               <a className="ltr font-bold text-brand" href={waLink(c.phone, '')} target="_blank" rel="noreferrer">
@@ -303,11 +397,50 @@ function CustomerPage({ id }: { id: string }) {
         value={tab}
         onChange={setTab}
         items={[
-          { key: 'courses', label: `الدورات والمتدربون (${myCourses.length})` },
+          { key: 'student', label: `الطالب: الدورات والرسوم (${myEnr.length})` },
+          { key: 'courses', label: `دورات الجهة (${myCourses.length})` },
           { key: 'orders', label: `الخدمات والفواتير (${myOrders.length})` },
           { key: 'products', label: `المنتجات (${mySales.length})` },
         ]}
       />
+
+      {tab === 'student' && (
+        <Card>
+          <div className="grid gap-2 border-b border-line p-3 text-sm sm:grid-cols-3">
+            {c.whatsapp && <span>واتساب: <span className="ltr">{c.whatsapp}</span></span>}
+            {c.idNumber && <span>الهوية: <span className="ltr">{c.idNumber}</span></span>}
+            {c.qualification && <span>المؤهل: {c.qualification}</span>}
+            {c.gender && <span>الجنس: {c.gender}</span>}
+            {can.fees(role) && <span>المتبقي من الرسوم: <b className="text-amber-700">{fmtTotals(studentRem)}</b></span>}
+          </div>
+          {myEnr.length === 0 ? (
+            <Empty>لا توجد تسجيلات في دورات.</Empty>
+          ) : (
+            <Table head={can.fees(role) ? ['الدورة', 'الحالة', 'تاريخ التسجيل', 'المستحق', 'المدفوع', 'المتبقي'] : ['الدورة', 'الحالة', 'تاريخ التسجيل']}>
+              {myEnr.map((e) => {
+                const a = accMap.get(e.id);
+                const t = accountTotals(a);
+                return (
+                  <tr key={e.id}>
+                    <Td>
+                      <button className="text-right font-bold hover:text-brand" onClick={() => go(`courses/${e.courseId}`)}>{e.courseName}</button>
+                    </Td>
+                    <Td><Badge tone={activeCourse(e) ? 'green' : 'gray'}>{activeCourse(e) ? 'حالية' : 'سابقة'}</Badge></Td>
+                    <Td className="text-sm text-muted">{fmtDate(e.createdAt)}</Td>
+                    {can.fees(role) && (
+                      <>
+                        <Td>{a ? money(t.due, a.currency) : '—'}</Td>
+                        <Td className="text-emerald-700">{num(t.paid)}</Td>
+                        <Td>{t.remaining > 0 ? <b className="text-amber-700">{num(t.remaining)}</b> : <Badge tone="green">مسدد</Badge>}</Td>
+                      </>
+                    )}
+                  </tr>
+                );
+              })}
+            </Table>
+          )}
+        </Card>
+      )}
 
       {tab === 'courses' &&
         (myCourses.length === 0 ? (

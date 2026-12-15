@@ -13,7 +13,7 @@ import type {
   UserProfile,
 } from './types';
 import { CURRENCY_LABEL, nowISO, num } from './format';
-import { ACC, cashAccountFor, cutoffOf, isPendingCash, makeEntry, simpleLines } from './finance';
+import { ACC, cashAccountFor, cutoffOf, makeEntry, simpleLines } from './finance';
 import { markDirty } from './session';
 
 /* ======================= الإشعارات ======================= */
@@ -184,7 +184,7 @@ export async function disburseDebt(me: Me, d: Debt, cashAccount: string, date: s
       person: d.party,
       notes: `صرف: ${d.reason}`,
       source: 'manual',
-      status: 'posted',
+      status: 'draft',
       by: me.name,
       links: { debtId: d.id }
     })
@@ -199,7 +199,7 @@ export async function disburseDebt(me: Me, d: Debt, cashAccount: string, date: s
 export async function payDebt(me: Me, d: Debt, p: Omit<DebtPayment, 'entryId' | 'by'>) {
   const n = (d.payments || []).length + 1;
   const entryId = `debt_${d.id}_${n}`;
-  const payment: DebtPayment = { ...p, by: me.name, entryId };
+  const payment: DebtPayment = { ...p, by: me.name, entryId, pending: true };
   const remaining = debtRemaining({ amount: d.amount, payments: [...(d.payments || []), payment] });
   await runTransaction(db, async (tx) => {
     const cRef = doc(db, 'counters', 'fin');
@@ -218,7 +218,7 @@ export async function payDebt(me: Me, d: Debt, p: Omit<DebtPayment, 'entryId' | 
         person: d.party,
         notes: `${d.direction === 'in' ? 'سداد دين' : 'سداد ما علينا'}: ${d.reason}${p.note ? ' - ' + p.note : ''}`,
         source: 'manual',
-        status: 'posted',
+        status: 'draft',
         by: me.name,
         links: { debtId: d.id }
       })
@@ -305,7 +305,7 @@ export async function addOrderReceipt(me: Me, orderId: string, amount: number, m
     let pending = false;
     if (linked && entryId) {
       const cash = cashAccountFor(method, settings);
-      pending = !(['admin', 'deputy', 'accountant'].includes(me.role || '') && !isPendingCash(cash));
+      pending = true;
       tx.set(
         doc(db, 'fin_entries', entryId),
         makeEntry({
@@ -325,7 +325,7 @@ export async function addOrderReceipt(me: Me, orderId: string, amount: number, m
     }
     tx.update(oRef, {
       paid: (o.paid || 0) + amount,
-      receipts: [...o.receipts, JSON.parse(JSON.stringify({ no, amount, date, method, entryId, ...(pending ? { pending: true } : {}) }))],
+      receipts: [...o.receipts, JSON.parse(JSON.stringify({ no, amount, date, method, entryId, payerName: o.customerName, ...(pending ? { pending: true } : {}) }))],
     });
   });
   markDirty();

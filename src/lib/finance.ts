@@ -34,6 +34,33 @@ export const ACC = {
   revOnline: '4210004',
   revDiploma: '4210006',
   revProducts: '4210009',
+  /** ذمم عملاء الحاضنة */
+  incReceivable: '12310003',
+  /** أرصدة عملاء الحاضنة المقدمة (محفظة مالية) */
+  incWallet: '2240001',
+  /** دقائق الحاضنة المدفوعة مقدما (باقات) */
+  incPackages: '2240002',
+  /** اشتراكات الحاضنة المقدمة */
+  incSubs: '2240003',
+  /** إيرادات الحاضنة (المقاعد والأجهزة) */
+  revIncubator: '4210010',
+  /** إيرادات قاعة الاجتماعات */
+  revRoom: '4210011',
+  /** صندوق البوفيه (مستقل، خارج التحصيل العام) */
+  buffetBox: '1211005',
+  /** مخزون البوفيه */
+  buffetStock: '1270001',
+  /** جاري البوفيه لدى الإدارة (طرف الأكاديمية) */
+  buffetDue: '12520001',
+  /** جاري الإدارة لدى البوفيه: تمويل الأكاديمية المستحق (طرف البوفيه) */
+  buffetFunding: '2230001',
+  revBuffet: '4210012',
+  buffetExcess: '4210013',
+  buffetCogs: '311022',
+  buffetConsumed: '311023',
+  buffetWaste: '311024',
+  buffetShort: '311025',
+  hospitality: '311008',
 } as const;
 
 /** العملات المفعلة في دليل العملات (للأعمدة والاختيارات) */
@@ -67,6 +94,9 @@ export const SOURCE_LABEL: Record<EntrySource, string> = {
   service: 'خدمة عميل',
   bank: 'كشف مصرف',
   opening: 'افتتاحي',
+  incubator: 'حاضنة الأعمال',
+  buffet: 'البوفيه',
+  adjustment: 'تسوية موثقة',
 };
 
 /** نوع الحساب من رقمه (نفس ترقيم الدليل القديم) */
@@ -86,6 +116,11 @@ export const BASE_ACCOUNTS: Omit<FinAccount, 'id'>[] = [
   { number: '1211', name: 'الصناديق', parent: '121', kind: 'asset', group: true, active: true },
   { number: ACC.mainBox, name: 'الصندوق الرئيسي', parent: '1211', kind: 'asset', group: false, cash: 'box', active: true, note: 'حساب الأكاديمية في مصرف المشقاص رقم 254304583 (كان العمقي سابقا)' },
   { number: ACC.pettyBox, name: 'صندوق النثريات', parent: '1211', kind: 'asset', group: false, cash: 'box', active: true, note: 'النقد' },
+  { number: ACC.buffetBox, name: 'صندوق البوفيه', parent: '1211', kind: 'asset', group: false, cash: 'box', active: true, note: 'صندوق مستقل للبوفيه، لا يُختار في التحصيل العام' },
+  { number: '127', name: 'المخزون', parent: '12', kind: 'asset', group: true, active: true },
+  { number: ACC.buffetStock, name: 'مخزون البوفيه', parent: '127', kind: 'asset', group: false, active: true, note: 'بالتكلفة (متوسط مرجح)' },
+  { number: '1252', name: 'حسابات جارية داخلية', parent: '125', kind: 'asset', group: true, active: true },
+  { number: ACC.buffetDue, name: 'جاري البوفيه (تمويل من الأكاديمية)', parent: '1252', kind: 'asset', group: false, active: true, note: 'يقابله جاري الإدارة لدى البوفيه 2230001 ويتلاشيان في القوائم المجمعة' },
   { number: '125', name: 'حسابات مدينة اخرى', parent: '12', kind: 'asset', group: true, active: true },
   { number: '1251', name: 'حسابات وسيطة', parent: '125', kind: 'asset', group: true, active: true },
   { number: ACC.exchange, name: 'وسيط الصرافة (مركز العملات)', parent: '1251', kind: 'asset', group: false, active: true, note: 'يوازن عمليات بيع وشراء العملات؛ رصيده بكل عملة يمثل فرق المصارفة' },
@@ -93,14 +128,28 @@ export const BASE_ACCOUNTS: Omit<FinAccount, 'id'>[] = [
   { number: '123', name: 'المدينون', parent: '12', kind: 'asset', group: true, active: true },
   { number: '1231', name: 'مدينون أفراد', parent: '123', kind: 'asset', group: true, active: true },
   { number: ACC.debtsIn, name: 'ديون لنا (سلف وذمم مدينة)', parent: '1231', kind: 'asset', group: false, active: true, note: 'المبالغ المصروفة سلفا لأشخاص أو المستحقة لنا' },
+  { number: ACC.incReceivable, name: 'ذمم عملاء الحاضنة', parent: '1231', kind: 'asset', group: false, active: true, note: 'المتبقي على العملاء من جلسات الحاضنة' },
   { number: '2', name: 'الخصوم', parent: null, kind: 'liability', group: true, active: true },
   { number: '22', name: 'الخصوم المتداولة', parent: '2', kind: 'liability', group: true, active: true },
   { number: '221', name: 'الدائنون', parent: '22', kind: 'liability', group: true, active: true },
   { number: ACC.debtsOut, name: 'ديون علينا (ذمم دائنة)', parent: '221', kind: 'liability', group: false, active: true },
+  { number: '223', name: 'حسابات جارية داخلية', parent: '22', kind: 'liability', group: true, active: true },
+  { number: ACC.buffetFunding, name: 'جاري الإدارة: تمويل البوفيه المستحق للأكاديمية', parent: '223', kind: 'liability', group: false, active: true },
+  { number: '224', name: 'مقبوضات مقدمة', parent: '22', kind: 'liability', group: true, active: true },
+  { number: ACC.incWallet, name: 'أرصدة عملاء الحاضنة المقدمة', parent: '224', kind: 'liability', group: false, active: true, note: 'شحن مالي في محفظة العميل' },
+  { number: ACC.incPackages, name: 'دقائق الحاضنة المدفوعة مقدما', parent: '224', kind: 'liability', group: false, active: true, note: 'باقات الساعات: تتحول إيرادا عند الاستخدام' },
+  { number: ACC.incSubs, name: 'اشتراكات الحاضنة المقدمة', parent: '224', kind: 'liability', group: false, active: true, note: 'تتحول إيرادا على مدة الاشتراك' },
   { number: '25', name: 'حقوق الشركاء', parent: '2', kind: 'equity', group: true, active: true },
   { number: '252', name: 'الحسابات الجارية للشركاء', parent: '25', kind: 'equity', group: true, active: true },
   { number: ACC.partnerAhmed, name: 'جاري الشريك احمد علي السقاف بن بصري', parent: '252', kind: 'equity', group: false, active: true },
   { number: '3', name: 'المصروفات', parent: null, kind: 'expense', group: true, active: true },
+  { number: '31', name: 'المصروفات', parent: '3', kind: 'expense', group: true, active: true },
+  { number: '311', name: 'مصروفات إدارية', parent: '31', kind: 'expense', group: true, active: true },
+  { number: ACC.hospitality, name: 'ضيافات واستقبالات', parent: '311', kind: 'expense', group: false, active: true },
+  { number: ACC.buffetCogs, name: 'تكلفة مبيعات البوفيه', parent: '311', kind: 'expense', group: false, active: true },
+  { number: ACC.buffetConsumed, name: 'مستهلكات البوفيه المجانية', parent: '311', kind: 'expense', group: false, active: true },
+  { number: ACC.buffetWaste, name: 'هالك وتالف البوفيه', parent: '311', kind: 'expense', group: false, active: true },
+  { number: ACC.buffetShort, name: 'عجز تحصيل البوفيه', parent: '311', kind: 'expense', group: false, active: true },
   { number: '4', name: 'الإيرادات', parent: null, kind: 'revenue', group: true, active: true },
   { number: '42', name: 'إيرادات أخرى ومختلفة', parent: '4', kind: 'revenue', group: true, active: true },
   { number: '421', name: 'ايرادات اخرى', parent: '42', kind: 'revenue', group: true, active: true },
@@ -108,11 +157,17 @@ export const BASE_ACCOUNTS: Omit<FinAccount, 'id'>[] = [
   { number: ACC.revOnline, name: 'ايرادات الدوارات اون لاين', parent: '421', kind: 'revenue', group: false, active: true },
   { number: ACC.revDiploma, name: 'ايراد منهج الدبلوم', parent: '421', kind: 'revenue', group: false, active: true },
   { number: ACC.revProducts, name: 'ايرادات بيع المنتجات', parent: '421', kind: 'revenue', group: false, active: true },
+  { number: ACC.revIncubator, name: 'إيرادات حاضنة الأعمال', parent: '421', kind: 'revenue', group: false, active: true },
+  { number: ACC.revRoom, name: 'إيرادات قاعة الاجتماعات', parent: '421', kind: 'revenue', group: false, active: true },
+  { number: ACC.revBuffet, name: 'إيرادات مبيعات البوفيه', parent: '421', kind: 'revenue', group: false, active: true },
+  { number: ACC.buffetExcess, name: 'زيادة تحصيل البوفيه', parent: '421', kind: 'revenue', group: false, active: true },
 ];
 
 /**
- * أين يسقط المبلغ حسب طريقة الدفع:
- * النقد → صندوق النثريات، المشقاص → الصندوق الرئيسي، وأي طريقة أخرى → معلق حتى يثبته المحاسب أو الإدارة.
+ * أين يسقط المبلغ حسب طريقة الدفع (توجيه موحد لكل الأقسام):
+ * المشقاص/المشجاص/العمقي ومصارفها → الصندوق الرئيسي، النقد → صندوق النثريات،
+ * وأي طريقة غير معروفة → معلق حتى يختار المخوّل وجهته.
+ * الأسماء المعروفة تغلب أي ربط قديم في settings.methodAccounts.
  */
 export const DEFAULT_METHOD_ACCOUNTS: Record<string, string> = {
   'نقدا': ACC.pettyBox,
@@ -121,15 +176,49 @@ export const DEFAULT_METHOD_ACCOUNTS: Record<string, string> = {
   'مصرف المشقاص': ACC.mainBox,
 };
 
-export const DEFAULT_CUTOFF = '2026-11-16';
+/** تطبيع اسم طريقة الدفع للمقارنة */
+export function methodKey(m?: string) {
+  return (m || '')
+    .replace(/[ً-ْـ]/g, '')
+    .replace(/[إأآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[^\p{L}\p{N}]/gu, ' ')
+    .split(/\s+/)
+    .filter((t) => t && !['مصرف', 'بنك', 'المصرف', 'البنك', 'حساب', 'عبر', 'طريق', 'عن'].includes(t))
+    .map((t) => t.replace(/^ال/, ''))
+    .join(' ')
+    .trim();
+}
 
-export const cutoffOf = (s: Settings) => s.cutoffDate || DEFAULT_CUTOFF;
+/** الوجهة المعروفة للطريقة بالاسم، أو null */
+export function knownMethodAccount(m?: string): string | null {
+  const k = methodKey(m);
+  if (!k) return null;
+  if (/(مشقاص|مشجاص|عمقي|عقمي)/.test(k)) return ACC.mainBox;
+  if (/^(نقد|نقدا|نقدي|كاش|cash)$/.test(k)) return ACC.pettyBox;
+  return null;
+}
+
+/** حسابات لا تُختار في التحصيل العام (صندوق البوفيه الخاص، والحسابات الملغاة) */
+export const RESTRICTED_BOXES = new Set<string>(['1211005']);
 
 export function cashAccountFor(method: string, s: Settings): string {
+  const known = knownMethodAccount(method);
+  if (known) return known;
   const m = s.methodAccounts?.[method] || DEFAULT_METHOD_ACCOUNTS[method] || ACC.suspense;
-  // الحسابات الملغاة (المشقاص القديم) تسقط في الصندوق الرئيسي
-  return m === ACC.mashqas || m === ACC.omqi ? ACC.mainBox : m;
+  // الحسابات الملغاة (المشقاص/العمقي القديم) تسقط في الصندوق الرئيسي؛ وصندوق البوفيه ليس للتحصيل العام
+  if (m === ACC.mashqas || m === ACC.omqi) return ACC.mainBox;
+  if (RESTRICTED_BOXES.has(m)) return ACC.suspense;
+  return m;
 }
+
+/** الصناديق العامة المسموح اختيارها للتحصيل والتثبيت */
+export const GENERAL_BOXES = ['1211001', '1211003'];
+
+/** تاريخ فاصل الأرشيف: الدفعات بتاريخه أو قبله موجودة في الأرشيف ولا تُنشئ قيودا */
+export const DEFAULT_CUTOFF = '2026-11-16';
+export const cutoffOf = (s: Settings) => s.cutoffDate || DEFAULT_CUTOFF;
 
 /** المبلغ معلق إذا لم تُعرف وجهته (طريقة دفع غير النقد والمشقاص) */
 export const isPendingCash = (account?: string) => !account || account === ACC.suspense;
@@ -158,6 +247,11 @@ export interface EntryDraft {
   archiveSAR?: number;
   links?: FinEntry['links'];
   createdAt?: string;
+  method?: string;
+  importSource?: string;
+  importBatch?: string;
+  importKey?: string;
+  dupFlag?: string;
 }
 
 /** يكمل الحقول المشتقة للقيد (الشهر، الحسابات، العملات، المبلغ الرئيسي) */
@@ -200,6 +294,11 @@ export function makeEntry(d: EntryDraft): Omit<FinEntry, 'id'> {
   if (d.ref) out.ref = d.ref;
   if (d.archiveSAR !== undefined) out.archiveSAR = d.archiveSAR;
   if (d.links) out.links = d.links;
+  if (d.method) out.method = d.method;
+  if (d.importSource) out.importSource = d.importSource;
+  if (d.importBatch) out.importBatch = d.importBatch;
+  if (d.importKey) out.importKey = d.importKey;
+  if (d.dupFlag) out.dupFlag = d.dupFlag;
   return out;
 }
 

@@ -109,7 +109,7 @@ export default function AccountModal({
         {
           no: p.receiptNo,
           date: p.date,
-          from: enrollment.studentName,
+          from: p.payerName || enrollment.studentName,
           amount: p.amount,
           currency,
           amountWords: amountInWords(p.amount, currency),
@@ -213,7 +213,7 @@ export default function AccountModal({
                 <b>{num(p.amount)}</b> · {p.method} · {fmtDate(p.date)}
                 {p.note && <span className="text-muted"> · {p.note}</span>}
                 <span className="text-muted"> · بواسطة {p.by}</span>{' '}
-                {p.pending ? <Badge tone="amber">بانتظار التثبيت</Badge> : p.entryId ? <Badge tone="green">مثبت في المالية</Badge> : p.archiveRef ? <Badge tone="gray">في الأرشيف</Badge> : null}
+                {p.rejected ? <Badge tone="red">مرفوض: {p.rejectReason}</Badge> : p.pending ? <Badge tone="amber">بانتظار التثبيت</Badge> : p.entryId ? <Badge tone="green">مثبت في المالية</Badge> : p.archiveRef ? <Badge tone="gray">في الأرشيف</Badge> : null}
               </div>
               <div className="flex gap-3">
                 <button className="text-sm font-bold text-brand" onClick={() => printReceipt(p, i)}>سند قبض</button>

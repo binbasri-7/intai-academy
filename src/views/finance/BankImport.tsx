@@ -344,7 +344,7 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
         const counter = r.counter || ACC.suspense;
         // المصارفة داخل المصرف تنتظر تأكيد الإدارة كذلك
         const exchangeNeedsManager = counter === ACC.exchange && !['admin', 'deputy'].includes(profile!.role);
-        const status: 'posted' | 'draft' = agent || !r.counter || exchangeNeedsManager ? 'draft' : 'posted';
+        const status: 'posted' | 'draft' = 'draft'; void agent; void exchangeNeedsManager;
         return {
           id: r.id,
           data: makeEntry({

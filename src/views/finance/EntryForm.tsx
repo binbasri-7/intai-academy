@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useAuth } from '../../lib/auth';
 import { can } from '../../lib/roles';
-import { approveEntry, createEntry, deleteEntry, updateEntry } from '../../lib/finApi';
+import { approveEntry, rejectEntry, createEntry, deleteEntry, updateEntry } from '../../lib/finApi';
 import { ACC, SOURCE_LABEL, TYPE_LABEL, amountInWords, imbalance, isExchange, isPendingCash, lineBase, simpleLines } from '../../lib/finance';
 import { fromBase, rateText, toBase } from '../../lib/currency';
 import { CURRENCY_LABEL, fmtDate, num, today } from '../../lib/format';
@@ -125,9 +125,10 @@ export default function EntryForm({
     set({ lines: ls });
   };
 
-  const submit = async (status: 'posted' | 'draft') => {
+  const submit = async () => {
     if (problems.length) return toast(problems[0], true);
-    if (needsManager) status = 'draft';
+    // القيد الجديد مسودة دائما (حتى للمحاسب والإدارة) ويُعتمد صراحة لاحقا؛ تعديل المعتمد يبقيه معتمدا مع أثر التعديل
+    const status: 'posted' | 'draft' = entry && entry.status === 'posted' && !needsManager ? 'posted' : 'draft';
     setBusy(true);
     try {
       const type: EntryType = exchange && (f.mode === 'journal' || f.mode === 'compound') ? 'exchange' : f.mode;
@@ -145,16 +146,16 @@ export default function EntryForm({
       };
       if (entry) await updateEntry(entry, draft, profile!);
       else await createEntry(draft, profile!);
-      if (needsManager || (status === 'draft' && isAgent)) {
+      if (status === 'draft' && !entry) {
         await notify(
           { id: profile!.id, name: profile!.name },
           'finance',
-          needsManager ? 'مصارفة بانتظار تأكيد الإدارة' : 'مسودة جديدة من الوكيل الذكي',
+          needsManager ? 'مصارفة بانتظار تأكيد الإدارة' : `قيد جديد بانتظار التثبيت من ${profile!.name}`,
           `${num(lines[0]?.debit || 0)} ${CURRENCY_LABEL[lines[0]?.currency || 'SAR']}${impliedRate ? ` · ${impliedRate}` : ''}`,
           { link: 'finance', roles: needsManager ? ['admin', 'deputy'] : ['admin', 'deputy', 'accountant'] }
         );
       }
-      toast(needsManager ? 'أُرسلت المصارفة لتأكيد الإدارة' : isAgent || status === 'draft' ? 'تم الحفظ كمسودة بانتظار الاعتماد' : 'تم الحفظ');
+      toast(needsManager ? 'أُرسلت المصارفة لتأكيد الإدارة' : status === 'draft' ? 'تم الحفظ بانتظار التثبيت' : 'تم حفظ التعديل');
       onClose();
     } catch (e) {
       toast(errorText(e), true);
@@ -170,6 +171,23 @@ export default function EntryForm({
     try {
       await approveEntry(entry.id, profile!.name, approveCash && approveCash !== entry.cashAccount ? { cashAccount: approveCash } : undefined);
       toast('تم التثبيت');
+      onClose();
+    } catch (e) {
+      toast(errorText(e), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reject = async () => {
+    if (!entry) return;
+    const reason = window.prompt('سبب الرفض (إلزامي، يظهر للإدارة ولمن سجل العملية):') || '';
+    if (!reason.trim()) return toast('سبب الرفض إلزامي', true);
+    setBusy(true);
+    try {
+      await rejectEntry(entry.id, profile!.name, reason);
+      await notify({ id: profile!.id, name: profile!.name }, 'finance', 'رفض سند معلق', `${entry.person || ''} ${num(entry.amount)} ${CURRENCY_LABEL[entry.currency] || entry.currency}: ${reason}`, { link: 'finance', roles: ['admin', 'deputy'] });
+      toast('تم الرفض');
       onClose();
     } catch (e) {
       toast(errorText(e), true);
@@ -226,14 +244,14 @@ export default function EntryForm({
           {entry && (entry.type === 'receipt' || entry.type === 'payment') && (
             <Button variant="outline" onClick={printReceipt}>{entry.type === 'payment' ? 'سند صرف PDF' : 'سند قبض PDF'}</Button>
           )}
+          {canApprove && <Button variant="outline" onClick={reject} busy={busy}>رفض</Button>}
           {canApprove && (
             <Button variant="dark" onClick={approve} busy={busy}>{entry!.type === 'exchange' ? 'تأكيد المصارفة' : 'تثبيت'}</Button>
           )}
           {canEdit && (
             <>
-              {!isAgent && !needsManager && <Button variant="outline" onClick={() => submit('draft')} busy={busy}>حفظ كمسودة</Button>}
-              <Button onClick={() => submit(isAgent ? 'draft' : 'posted')} busy={busy}>
-                {isAgent ? 'حفظ كمسودة' : needsManager ? 'إرسال لتأكيد الإدارة' : 'حفظ واعتماد'}
+              <Button onClick={submit} busy={busy}>
+                {needsManager ? 'إرسال لتأكيد الإدارة' : entry && entry.status === 'posted' ? 'حفظ التعديل' : 'حفظ (بانتظار التثبيت)'}
               </Button>
             </>
           )}
@@ -242,7 +260,7 @@ export default function EntryForm({
     >
       {entry && (
         <div className="mb-4 flex flex-wrap gap-2 text-sm">
-          <Badge tone={entry.status === 'draft' ? 'amber' : 'green'}>{entry.status === 'draft' ? 'بانتظار التثبيت' : 'معتمد'}</Badge>
+          <Badge tone={entry.status === 'draft' ? 'amber' : entry.status === 'rejected' ? 'red' : 'green'}>{entry.status === 'draft' ? 'بانتظار التثبيت' : entry.status === 'rejected' ? `مرفوض: ${entry.rejectReason || ''}` : 'معتمد'}</Badge>
           <Badge>{SOURCE_LABEL[entry.source]}</Badge>
           <span className="text-muted">بواسطة {entry.by}{entry.approvedBy ? ` · ثبّته ${entry.approvedBy}` : ''}</span>
           {entry.archiveSAR !== undefined && <span className="text-muted">· القيمة في النظام السابق {num(entry.archiveSAR)} ر.س</span>}

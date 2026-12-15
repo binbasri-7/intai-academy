@@ -50,8 +50,19 @@ export const can = {
   unlockMonths: (r?: Role) => is(r, ['admin', 'deputy']),
   /** تنزيل النسخة الاحتياطية الكاملة */
   backup: (r?: Role) => is(r, ['admin', 'deputy', 'accountant']),
-  /** ترحيل الأرشيف والمطابقة */
+  /** ترحيل الأرشيف والمطابقة وتوحيد العملاء */
   migrate: (r?: Role) => is(r, ['admin']),
+  /** حاضنة الأعمال: التشغيل اليومي (السكرتير ومسؤول التسجيل والإدارة) */
+  incubator: (r?: Role) => is(r, ['admin', 'deputy', 'secretary', 'registrar']),
+  /** قراءة الحاضنة (المحاسب للمراجعة والترحيل) */
+  incubatorRead: (r?: Role) => is(r, ['admin', 'deputy', 'secretary', 'registrar', 'accountant']),
+  /** الأسعار والساعات والخطط والاستثناءات (الإدارة ونائب المدير) */
+  incubatorAdmin: (r?: Role) => is(r, ['admin', 'deputy']),
+  /** البوفيه: المشتريات والجرد والتحصيل */
+  buffet: (r?: Role) => is(r, ['admin', 'deputy', 'secretary', 'registrar']),
+  buffetRead: (r?: Role) => is(r, ['admin', 'deputy', 'secretary', 'registrar', 'accountant']),
+  /** رؤية الصناديق والأرصدة المالية */
+  boxes: (r?: Role) => is(r, ['admin', 'deputy', 'accountant']),
 };
 
 export const ROLE_DESCRIPTIONS: Record<Role, string> = {

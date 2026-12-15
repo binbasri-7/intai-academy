@@ -1,3 +1,4 @@
+import { findCandidates } from '../lib/people';
 import { useMemo, useState } from 'react';
 import { useAuth } from '../lib/auth';
 import { useCollection } from '../lib/store';
@@ -7,7 +8,7 @@ import { addSale, addSaleReceipt, deleteProduct, deleteSale, saveProduct } from 
 import { amountInWords } from '../lib/finance';
 import { notify } from '../lib/ops';
 import { exportReceipt } from '../lib/exporter';
-import { CURRENCY_LABEL, CURRENCY_NAME, fmtDate, money, normalize, today } from '../lib/format';
+import { CURRENCY_LABEL, CURRENCY_NAME, fmtDate, money, today } from '../lib/format';
 import { exportExcel, exportPdf, type Report } from '../lib/exporter';
 import type { Currency, Customer, Product, Sale, Student } from '../lib/types';
 import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Select, Table, Tabs, Td, Textarea, cx, errorText, toast } from '../ui';
@@ -125,7 +126,7 @@ function SaleRow({ s, canDelete, canSell }: { s: Sale; canDelete: boolean; canSe
         {
           no: r?.no || undefined,
           date: r?.date || s.date,
-          from: s.buyer,
+          from: r?.payerName || s.buyer,
           amount: r ? r.amount : s.paid,
           currency: s.currency,
           amountWords: amountInWords(r ? r.amount : s.paid, s.currency),
@@ -160,7 +161,7 @@ function SaleRow({ s, canDelete, canSell }: { s: Sale; canDelete: boolean; canSe
       <Td className="whitespace-nowrap">
         {money(s.total, s.currency)}
         {s.discount ? <div className="text-xs text-muted">بعد خصم {money(s.discount, s.currency)}{s.discountReason ? ` (${s.discountReason})` : ''}</div> : null}
-        {(s.receipts || []).some((r) => r.pending) && <div><Badge tone="amber">بانتظار التثبيت</Badge></div>}
+        {(s.receipts || []).some((r) => r.rejected) ? <div><Badge tone="red">سند مرفوض: {(s.receipts || []).find((r) => r.rejected)?.rejectReason}</Badge></div> : (s.receipts || []).some((r) => r.pending) && <div><Badge tone="amber">بانتظار التثبيت</Badge></div>}
       </Td>
       <Td className="whitespace-nowrap">{rem > 0 ? <span className="font-bold text-amber-700">{money(rem, s.currency)}</span> : <Badge tone="green">مسدد</Badge>}</Td>
       <Td className="whitespace-nowrap">{fmtDate(s.date)}</Td>
@@ -255,8 +256,14 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
   const gross = (Number(unit) || 0) * (Number(qty) || 0);
   const total = Math.max(0, gross - (Number(discount) || 0));
   const customers = useCollection<Customer>('customers');
-  const names = useMemo(() => [...customers.data.map((c) => c.name), ...students.data.map((s) => s.name)], [students.data, customers.data]);
-  const matchedCustomer = customers.data.find((c) => normalize(c.name) === normalize(buyer));
+  // الربط بالعميل باختيار صريح فقط (لا نسب بالاسم). البيع النقدي لمجهول يبقى بلا عميل.
+  const [picked, setPicked] = useState<Customer | null>(null);
+  const cands = useMemo(
+    () => (!picked && buyer.trim().length >= 2 ? findCandidates({ name: buyer, phone: buyer }, customers.data).slice(0, 5) : []),
+    [buyer, customers.data, picked]
+  );
+  const matchedCustomer = picked;
+  void students;
 
   const submit = async () => {
     if (!(qty > 0) || qty > product.stock) return toast('الكمية غير صحيحة', true);
@@ -334,9 +341,17 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
           )}
         </div>
         <Field label="المشتري">
-          <Input list="buyers" value={buyer} onChange={(e) => setBuyer(e.target.value)} />
-          <datalist id="buyers">{names.map((n, i) => <option key={i} value={n} />)}</datalist>
-          {matchedCustomer && <span className="mt-1 block text-xs font-bold text-emerald-700">سيُربط البيع بملف العميل: {matchedCustomer.name}</span>}
+          <Input value={buyer} placeholder="اسم المشتري أو جواله (اختياري للبيع النقدي)" onChange={(e) => { setBuyer(e.target.value); setPicked(null); }} />
+          {cands.length > 0 && (
+            <div className="mt-1 space-y-1 text-xs">
+              {cands.map((c) => (
+                <button key={c.person.id} type="button" className="block w-full rounded border border-line bg-white p-1.5 text-right hover:border-brand" onClick={() => { setPicked(c.person); setBuyer(c.person.name); }}>
+                  <b>{c.person.name}</b> <span className="ltr">{c.person.phone}</span> {c.person.customerNo ? `· رقم ${c.person.customerNo}` : ''} <span className="text-muted">({c.reasons.join('، ')})</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {matchedCustomer && <span className="mt-1 block text-xs font-bold text-emerald-700">سيُربط البيع بملف العميل: {matchedCustomer.name} (رقم {matchedCustomer.customerNo || '—'})</span>}
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="الدفع">

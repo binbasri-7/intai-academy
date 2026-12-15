@@ -1,5 +1,5 @@
 // Service worker بسيط: يحفظ واجهة التطبيق للتشغيل السريع، والبيانات تأتي دائما من Firebase
-const CACHE = 'intai-shell-v2';
+const CACHE = 'intai-shell-v3';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/logo.png', '/favicon.png'];
 
 self.addEventListener('install', (e) => {

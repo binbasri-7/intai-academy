@@ -54,6 +54,7 @@ export default function CourseForm({ course, onClose, onSaved }: { course?: Cour
   const submit = async () => {
     if (!f.name.trim()) return toast('اكتب اسم الدورة', true);
     if (!f.sessionDates.length || f.sessionDates.some((d) => !d)) return toast('تحقق من تواريخ أيام الدورة', true);
+    if (f.usesMeetingRoom && (!f.startTime || !f.endTime || f.endTime <= f.startTime)) return toast('حدد وقتي بداية ونهاية صحيحين للدورة في القاعة', true);
     setBusy(true);
     try {
       const t = users.data.find((u) => u.id === f.trainerId);
@@ -141,6 +142,18 @@ export default function CourseForm({ course, onClose, onSaved }: { course?: Cour
         <Field label="الوقت">
           <Input placeholder="مثال: 5:00 م - 8:00 م" value={f.time} onChange={(e) => setF({ ...f, time: e.target.value })} />
         </Field>
+        <Field label="تستخدم قاعة الاجتماعات؟" hint="يمنع حجز القاعة في الحاضنة وقت الدورة">
+          <Select value={f.usesMeetingRoom ? 'yes' : 'no'} onChange={(e) => setF({ ...f, usesMeetingRoom: e.target.value === 'yes' })}>
+            <option value="no">لا</option>
+            <option value="yes">نعم</option>
+          </Select>
+        </Field>
+        {f.usesMeetingRoom && (
+          <>
+            <Field label="بداية الدورة (بتوقيت اليمن)"><Input type="time" value={f.startTime || ''} onChange={(e) => setF({ ...f, startTime: e.target.value })} /></Field>
+            <Field label="نهاية الدورة"><Input type="time" value={f.endTime || ''} onChange={(e) => setF({ ...f, endTime: e.target.value })} /></Field>
+          </>
+        )}
         <Field label="عدد المقاعد">
           <Input type="number" min={0} value={f.seats} onChange={(e) => setF({ ...f, seats: Number(e.target.value) })} />
         </Field>

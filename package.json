@@ -9,7 +9,8 @@
     "preview": "vite preview --port 4173",
     "deploy": "npm run build && firebase deploy --only hosting,firestore",
     "test": "vitest run",
-    "test:rules": "firebase emulators:exec --only firestore --project demo-intai \"vitest run --config vitest.rules.config.ts\""
+    "test:rules": "firebase emulators:exec --only firestore --project demo-intai \"vitest run --config vitest.rules.config.ts\"",
+    "test:integration": "firebase emulators:exec --only auth,firestore --project demo-intai \"vitest run --config vitest.integration.config.ts\""
   },
   "dependencies": {
     "fflate": "^0.8.3",

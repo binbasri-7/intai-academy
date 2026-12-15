@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import { useAuth } from '../lib/auth';
-import { useCollection } from '../lib/store';
+import { useCollection, useDocument } from '../lib/store';
 import { go, useSettings } from '../lib/hooks';
 import { can } from '../lib/roles';
 import { addOrder, addOrderReceipt, deleteOrder, servicesOf } from '../lib/ops';
 import { createCustomer, updatePerson } from '../lib/peopleApi';
 import { findCandidates, latinDigits, phoneKey, TRAIT_LABEL, type Trait } from '../lib/people';
 import CustomerMerge from './CustomerMerge';
+import type { IncSession, IncSub, IncWallet } from '../lib/incApi';
 import { CURRENCY_LABEL, CURRENCY_NAME, fmtDate, money, normalize, num, reminderMessage, today, waLink } from '../lib/format';
 import { amountInWords, revenueAccountFor } from '../lib/finance';
 import { exportExcel, exportPdf, exportReceipt, type Report } from '../lib/exporter';
@@ -253,7 +254,11 @@ function CustomerPage({ id }: { id: string }) {
   const enrollments = useCollection<Enrollment>('enrollments');
   const students = useCollection<Student>('students', [['customerId', id]]);
   const accounts = useCollection<Account>('accounts', [], can.fees(role));
-  const members = useCollection<{ id: string; customerId: string; memberNo: number; active: boolean }>('inc_members', [['customerId', id]], can.incubator(role));
+  const members = useCollection<{ id: string; customerId: string; memberNo: number; active: boolean }>('inc_members', [['customerId', id]], can.incubatorRead(role));
+  const incRead = can.incubatorRead(role);
+  const wallet = useDocument<IncWallet>(incRead ? `inc_wallets/${id}` : null);
+  const incSubs = useCollection<IncSub>('inc_subs', [['customerId', id]], incRead);
+  const incSessions = useCollection<IncSession>('inc_sessions', [['customerId', id]], incRead);
   const c = customers.data.find((x) => x.id === id);
   const [tab, setTab] = useState<Tab>('student');
   const back = sessionStorage.getItem('intai:return');
@@ -401,6 +406,7 @@ function CustomerPage({ id }: { id: string }) {
           { key: 'courses', label: `دورات الجهة (${myCourses.length})` },
           { key: 'orders', label: `الخدمات والفواتير (${myOrders.length})` },
           { key: 'products', label: `المنتجات (${mySales.length})` },
+          ...(incRead ? [{ key: 'incubator' as Tab, label: `حاضنة الأعمال (${incSessions.data.length})` }] : []),
         ]}
       />
 
@@ -540,6 +546,40 @@ function CustomerPage({ id }: { id: string }) {
             </Table>
           )}
         </Card>
+      )}
+
+      {tab === 'incubator' && incRead && (
+        <div className="space-y-3">
+          <Card className="grid gap-3 p-4 text-sm sm:grid-cols-4">
+            <div>العضوية: <b>{members.data.length ? members.data.map((m) => `#${m.memberNo}${m.active ? '' : ' (موقوفة)'}`).join('، ') : 'غير عضو'}</b></div>
+            <div>الرصيد: <b>{Object.entries(wallet.data?.balances || {}).filter(([, v]) => v).map(([k, v]) => `${num(v)} ${k}`).join(' · ') || '0'}</b></div>
+            <div>دقائق مدفوعة: <b>{num((wallet.data?.paidLots || []).reduce((a, l) => a + l.minutes, 0))}</b> · هدايا: <b>{num((wallet.data?.gifts || []).reduce((a, l) => a + l.minutes, 0))}</b></div>
+            <div>المتبقي على الجلسات: <b>{num(incSessions.data.reduce((a, s) => a + Math.max(0, (s.debt || 0) - (s.debtPaid || 0)), 0))}</b></div>
+            <div className="sm:col-span-4">
+              الاشتراكات: {incSubs.data.length ? incSubs.data.map((x) => `${x.planName} (${fmtDate(x.start)} - ${fmtDate(x.end)}، ${x.status === 'active' ? 'فعال' : x.status === 'paused' ? 'موقوف' : 'منتهي'}${x.minutesLeft !== null ? `، متبقي ${num(x.minutesLeft)} دقيقة` : ''})`).join(' · ') : 'لا يوجد'}
+            </div>
+            {can.incubator(role) && <div className="sm:col-span-4"><Button size="sm" variant="outline" onClick={() => go('incubator/members')}>فتح في حاضنة الأعمال</Button></div>}
+          </Card>
+          <Card>
+            {!incSessions.data.length ? (
+              <Empty>لا توجد زيارات.</Empty>
+            ) : (
+              <Table head={['التاريخ', 'النوع', 'الدقائق', 'الإجمالي', 'المدفوع الآن', 'المتبقي', 'الإشعار']}>
+                {[...incSessions.data].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((s) => (
+                  <tr key={s.id}>
+                    <Td>{fmtDate(s.date)}</Td>
+                    <Td>{s.kind === 'room' ? 'القاعة' : `مقعد ${s.seat || ''}`}</Td>
+                    <Td>{s.charge ? num(s.charge.billed) : s.status === 'closed' ? '—' : <Badge tone="blue">جارية</Badge>}</Td>
+                    <Td>{s.settlement ? num(s.settlement.gross) : '—'}</Td>
+                    <Td>{s.settlement ? num(s.settlement.paidNow) : '—'}</Td>
+                    <Td>{(s.debt || 0) - (s.debtPaid || 0) > 0 ? <b className="text-amber-700">{num((s.debt || 0) - (s.debtPaid || 0))}</b> : '—'}</Td>
+                    <Td>{s.voucherNo ? `#${s.voucherNo}` : '—'}</Td>
+                  </tr>
+                ))}
+              </Table>
+            )}
+          </Card>
+        </div>
       )}
 
       {tab === 'products' && (

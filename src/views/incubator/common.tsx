@@ -7,7 +7,7 @@ import { money, num } from '../../lib/format';
 import { exportPdf, type Report } from '../../lib/exporter';
 import type { Customer, Settings } from '../../lib/types';
 import { Button, Input, Modal, errorText, toast } from '../../ui';
-import { seatLabel } from '../../lib/incApi';
+import { hallName, seatLabel } from '../../lib/incApi';
 
 export function useTariffs() {
   const q = useCollection<Tariff>('inc_tariffs');
@@ -149,7 +149,7 @@ export function voucherReport(s: IncSession, staff: string): Report {
     ['الدخول / الخروج', `${t(start)} - ${t(end)}${s.capped ? ' (حتى نهاية الدوام)' : ''}`],
     ['الوقت الفعلي', fmtMinutes(ch.actualMinutes)],
     ['الوقت المحتسب', fmtMinutes(ch.billed)],
-    [s.kind === 'room' ? 'القاعة' : 'المقعد', s.kind === 'room' ? 'قاعة الاجتماعات' : seatLabel(s.seat)],
+    [s.kind === 'room' ? 'القاعة' : 'المقعد', s.kind === 'room' ? `${s.spaceName || hallName(s.tariff, s.spaceId)} (كاملة)` : seatLabel(s.seat, s.tariff)],
   ];
   if (ch.deviceMinutes) rows.push(['جهاز الأكاديمية', `${fmtMinutes(ch.deviceMinutes)}${ch.fullDevice ? ' (الزيارة كاملة)' : ''}`]);
   rows.push(['التعرفة', s.kind === 'room' ? `${num(s.tariff.room)} للساعة` : `مقعد ${num(s.tariff.seat)} · جهاز ${num(s.tariff.device)} للساعة`]);

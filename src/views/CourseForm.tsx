@@ -4,12 +4,19 @@ import { useCollection } from '../lib/store';
 import { useUsers } from '../lib/hooks';
 import { STATUS_LABEL, WEEKDAYS, fmtDate, generateDates, today, weekdayName } from '../lib/format';
 import type { Course, CourseStatus, Customer } from '../lib/types';
+import { DEFAULT_SPACES, spacesOf, tariffAt, type Tariff } from '../lib/incubator';
+import { useAuth } from '../lib/auth';
+import { can } from '../lib/roles';
 import { Button, Field, Input, Modal, Select, Textarea, cx, errorText, toast } from '../ui';
 
 type Draft = Omit<Course, 'id' | 'createdAt'> & { id?: string };
 
 export default function CourseForm({ course, onClose, onSaved }: { course?: Course | null; onClose: () => void; onSaved?: (id: string) => void }) {
   const users = useUsers();
+  const { profile } = useAuth();
+  const tariffs = useCollection<Tariff>('inc_tariffs', [], can.incubatorRead(profile?.role));
+  const cur = tariffAt(tariffs.data, new Date().toISOString());
+  const halls = (cur ? spacesOf(cur) : DEFAULT_SPACES).filter((x) => x.active);
   const customers = useCollection<Customer>('customers');
   const orgs = customers.data.filter((c) => c.type !== 'فرد').sort((a, b) => a.name.localeCompare(b.name, 'ar'));
   const trainers = users.data.filter((u) => u.active && (u.role === 'trainer' || u.id === course?.trainerId));
@@ -142,10 +149,10 @@ export default function CourseForm({ course, onClose, onSaved }: { course?: Cour
         <Field label="الوقت">
           <Input placeholder="مثال: 5:00 م - 8:00 م" value={f.time} onChange={(e) => setF({ ...f, time: e.target.value })} />
         </Field>
-        <Field label="تستخدم قاعة الاجتماعات؟" hint="يمنع حجز القاعة في الحاضنة وقت الدورة">
-          <Select value={f.usesMeetingRoom ? 'yes' : 'no'} onChange={(e) => setF({ ...f, usesMeetingRoom: e.target.value === 'yes' })}>
+        <Field label="تستخدم قاعة من قاعات الحاضنة؟" hint="يمنع استئجار القاعة نفسها وقت الدورة">
+          <Select value={f.usesMeetingRoom ? f.roomId || 'B' : 'no'} onChange={(e) => setF({ ...f, usesMeetingRoom: e.target.value !== 'no', roomId: e.target.value === 'no' ? f.roomId : e.target.value })}>
             <option value="no">لا</option>
-            <option value="yes">نعم</option>
+            {halls.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
           </Select>
         </Field>
         {f.usesMeetingRoom && (

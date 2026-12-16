@@ -10,8 +10,8 @@ import { doc, getDoc, getDocs, collection, query, setDoc, where } from 'firebase
 import { auth, db, usernameToEmail } from '../../src/lib/firebase';
 import { DEFAULT_SETTINGS } from '../../src/lib/api';
 import { createCustomer } from '../../src/lib/peopleApi';
-import { DEFAULT_TARIFF, type Tariff } from '../../src/lib/incubator';
-import { confirmExit, confirmSeatPrice, coverageFor, createMember, payLaterDebt, previewSettlement, requestExit, saveTariff, startSeatSession, type IncSession } from '../../src/lib/incApi';
+import { DEFAULT_TARIFF, localParts, type Tariff } from '../../src/lib/incubator';
+import { bookRoom, startRoom, type IncBooking, confirmExit, confirmSeatPrice, coverageFor, createMember, payLaterDebt, previewSettlement, requestExit, saveTariff, startSeatSession, type IncSession } from '../../src/lib/incApi';
 import { addPurchase, boxMove, saveItem } from '../../src/lib/bufApi';
 import { approveEntry, rejectEntry } from '../../src/lib/finApi';
 import type { FinEntry } from '../../src/lib/types';
@@ -142,5 +142,37 @@ describe('البوفيه: صندوق منفصل وتمويل الأكاديمي�
     expect(ents.some((e) => e.lines.some((l) => l.account === '1211001' || l.account === '1211003'))).toBe(false);
     st = (await getDoc(doc(db, 'buf_state', 'main'))).data()!;
     expect(st.cash - st.funding).toBe(-1000);
+  });
+});
+
+describe('القاعتان: الاستئجار الكامل والمقاعد', () => {
+  it('لا يُستأجر المقعد في قاعة مستأجرة، ولا تبدأ القاعة ومقاعدها مشغولة', async () => {
+    await as('admin');
+    const t = { ...DEFAULT_TARIFF, effectiveFrom: '2026-02-01T00:00', open: '00:00', close: '23:59', workdays: [0, 1, 2, 3, 4, 5, 6], seatConfirmed: false };
+    await saveTariff(me('admin'), t as Omit<Tariff, 'id'>);
+    const td = (await getDocs(query(collection(db, 'inc_tariffs'), where('effectiveFrom', '==', '2026-02-01T00:00')))).docs[0];
+    await confirmSeatPrice(me('admin'), td.id);
+    const tariff = { ...(td.data() as Tariff), id: td.id, seatConfirmed: true };
+    expect(tariff.spaces?.map((x) => x.name)).toEqual(['قاعة الأكاديمية', 'قاعة المؤسسة الثانية']);
+
+    await as('secretary');
+    const a = await createCustomer('secretary', { name: 'عميل قاعة أ', phone: '777000111' });
+    const b = await createCustomer('secretary', { name: 'مستأجر القاعة', phone: '777000222' });
+    const c = await createCustomer('secretary', { name: 'عميل قاعة ب', phone: '777000333' });
+    await startSeatSession(me('secretary'), a, 'T2-S1', null, tariff);
+    const date = localParts(Date.now()).date;
+    await bookRoom(me('secretary'), b, { date, start: '00:00', end: '23:55', people: 10, spaceId: 'A' }, tariff, []);
+    const bk = (await getDocs(query(collection(db, 'inc_bookings'), where('customerId', '==', b.id)))).docs[0];
+    const booking = { id: bk.id, ...bk.data() } as IncBooking;
+    expect(booking.tariff.room).toBe(9000);
+    expect(booking.spaceName).toBe('قاعة الأكاديمية');
+    // مقعد آخر في القاعة المستأجرة مرفوض، وفي القاعة الثانية مقبول
+    await expect(startSeatSession(me('secretary'), c, 'T3-S1', null, tariff)).rejects.toThrow('مستأجرة');
+    await startSeatSession(me('secretary'), c, 'B:T1-S1', null, tariff);
+    // القاعة لا تبدأ ومقعد فيها مشغول
+    await expect(startRoom(me('secretary'), booking)).rejects.toThrow('مشغول');
+    // السعة وحجز متداخل
+    await expect(bookRoom(me('secretary'), b, { date, start: '00:00', end: '01:00', people: 3, spaceId: 'A' }, tariff, [])).rejects.toThrow('يتداخل');
+    await expect(bookRoom(me('secretary'), b, { date, start: '00:00', end: '01:00', people: 9, spaceId: 'B' }, tariff, [])).rejects.toThrow('سعة');
   });
 });

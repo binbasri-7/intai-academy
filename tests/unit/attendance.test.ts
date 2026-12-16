@@ -101,3 +101,19 @@ describe('مساعدات', () => {
     expect(Math.round(distanceM({ lat: 14.5, lng: 49.1 }, { lat: 14.501, lng: 49.1 }))).toBe(111);
   });
 });
+
+import { spacesOf, spaceSeatIds, seatSpace, hallLockKey, DEFAULT_TARIFF } from '../../src/lib/incubator';
+describe('قاعات الحاضنة', () => {
+  it('الافتراضي: قاعتان بأسعارهما، والتعرفة القديمة تُشتق', () => {
+    const d = spacesOf(DEFAULT_TARIFF);
+    expect(d.map((x) => [x.name, x.hallPrice, x.capacity])).toEqual([['قاعة الأكاديمية', 9000, 16], ['قاعة المؤسسة الثانية', 4000, 8]]);
+    const legacy = spacesOf({ tables: 4, seatsPerTable: 4, room: 4000, roomCapacity: 8 });
+    expect(spaceSeatIds(legacy[0])[0]).toBe('T1-S1');
+    expect(legacy[1].hallPrice).toBe(4000);
+    expect(spaceSeatIds(d[1])[0]).toBe('B:T1-S1');
+    expect(seatSpace('B:T1-S1')).toBe('B');
+    expect(seatSpace('T1-S1')).toBe('A');
+    expect(hallLockKey('B', '9')).toBe('room_9');
+    expect(hallLockKey('A', '9')).toBe('room_A_9');
+  });
+});

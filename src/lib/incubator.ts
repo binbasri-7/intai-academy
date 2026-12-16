@@ -43,10 +43,60 @@ export interface Tariff {
   rewardMinutes: number;
   /** صلاحية دقائق المكافأة بالأيام (0 = بلا انتهاء) */
   rewardValidDays: number;
+  /** القاعات: كل قاعة حاضنة بمقاعد وتُستأجر كاملة بسعرها. إن غابت تُشتق من الحقول القديمة */
+  spaces?: Space[];
   createdBy?: string;
   createdAt?: string;
   note?: string;
 }
+
+/** قاعة في الحاضنة (كل شيء فيها قابل للتعديل من الإعدادات) */
+export interface Space {
+  id: string;
+  name: string;
+  /** السعة القصوى عند استئجارها كاملة */
+  capacity: number;
+  /** طاولات ومقاعد الحاضنة فيها (0 = تُستأجر كقاعة فقط) */
+  tables: number;
+  seatsPerTable: number;
+  /** سعر الساعة لاستئجار القاعة كاملة */
+  hallPrice: number;
+  /** الحد الأدنى بالدقائق لاستئجار القاعة */
+  minMinutes: number;
+  /** متاحة للاستئجار كقاعة */
+  rentable: boolean;
+  active: boolean;
+}
+
+export const DEFAULT_SPACES: Space[] = [
+  { id: 'A', name: 'قاعة الأكاديمية', capacity: 16, tables: 4, seatsPerTable: 4, hallPrice: 9000, minMinutes: 60, rentable: true, active: true },
+  { id: 'B', name: 'قاعة المؤسسة الثانية', capacity: 8, tables: 2, seatsPerTable: 4, hallPrice: 4000, minMinutes: 60, rentable: true, active: true },
+];
+
+/**
+ * قاعات التعرفة. التعرفات القديمة (قبل القاعات): المقاعد كانت في «قاعة الأكاديمية»
+ * وقاعة الاجتماعات (سعة roomCapacity وسعر room) هي «قاعة المؤسسة الثانية».
+ */
+export function spacesOf(t: Partial<Tariff>): Space[] {
+  if (t.spaces?.length) return t.spaces;
+  return [
+    { ...DEFAULT_SPACES[0], tables: t.tables ?? 4, seatsPerTable: t.seatsPerTable ?? 4, capacity: Math.max(16, (t.tables ?? 4) * (t.seatsPerTable ?? 4)) },
+    { ...DEFAULT_SPACES[1], capacity: t.roomCapacity ?? 8, hallPrice: t.room ?? 4000, minMinutes: t.roomMinMinutes ?? 60, tables: 0 },
+  ];
+}
+export const spaceById = (t: Partial<Tariff>, id?: string) => spacesOf(t).find((x) => x.id === (id || 'B'));
+
+/** معرفات المقاعد: قاعة A تحتفظ بالصيغة القديمة T1-S1، وغيرها بالبادئة B:T1-S1 */
+export function spaceSeatIds(sp: Pick<Space, 'id' | 'tables' | 'seatsPerTable'>) {
+  const out: string[] = [];
+  for (let a = 1; a <= sp.tables; a++) for (let b = 1; b <= sp.seatsPerTable; b++) out.push(`${sp.id === 'A' ? '' : sp.id + ':'}T${a}-S${b}`);
+  return out;
+}
+export const seatSpace = (seat?: string) => (seat && seat.includes(':') ? seat.split(':')[0] : 'A');
+/** مفتاح قفل شريحة زمنية لاستئجار قاعة: قاعة B تحتفظ بالمفتاح القديم room_{slot} */
+export const hallLockKey = (spaceId: string, slot: string) => (spaceId === 'B' ? `room_${slot}` : `room_${spaceId}_${slot}`);
+/** نسخة التعرفة المثبتة لاستئجار قاعة: سعرها وحدها الأدنى */
+export const hallTariff = <T extends Tariff>(t: T, sp: Space): T => ({ ...t, room: sp.hallPrice, roomMinMinutes: sp.minMinutes, roomCapacity: sp.capacity });
 
 export const DEFAULT_TARIFF: Omit<Tariff, 'id' | 'effectiveFrom'> = {
   currency: 'YER',
@@ -54,6 +104,7 @@ export const DEFAULT_TARIFF: Omit<Tariff, 'id' | 'effectiveFrom'> = {
   device: 1500,
   room: 4000,
   minMinutes: 60,
+  spaces: DEFAULT_SPACES,
   roomMinMinutes: 60,
   seatConfirmed: false,
   open: '08:30',

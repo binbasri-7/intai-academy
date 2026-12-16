@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useAuth } from '../../lib/auth';
 import { useCollection } from '../../lib/store';
 import { confirmSeatPrice, saveTariff, savePlan, setDayClose } from '../../lib/incApi';
-import { DEFAULT_TARIFF, localParts, type Plan, type Tariff } from '../../lib/incubator';
+import { DEFAULT_TARIFF, localParts, spacesOf, spaceSeatIds, type Plan, type Space, type Tariff } from '../../lib/incubator';
 import { money, num } from '../../lib/format';
 import { Badge, Button, Card, Field, Input, Select, Table, Td, errorText, toast } from '../../ui';
 
@@ -13,7 +13,14 @@ export default function IncSettings({ tariffs, current }: { tariffs: Tariff[]; c
   const { profile } = useAuth();
   const me = { id: profile!.id, name: profile!.name };
   const base = current || ({ ...DEFAULT_TARIFF, id: '', effectiveFrom: '' } as Tariff);
-  const [t, setT] = useState<Omit<Tariff, 'id'>>({ ...base, effectiveFrom: new Date().toISOString().slice(0, 16) });
+  const [t, setT] = useState<Omit<Tariff, 'id'>>({ ...base, spaces: spacesOf(base), effectiveFrom: new Date().toISOString().slice(0, 16) });
+  const spaces = t.spaces || [];
+  const setSpace = (i: number, patch: Partial<Space>) => setT({ ...t, spaces: spaces.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
+  const addSpace = () => {
+    const used = new Set(spaces.map((x) => x.id));
+    const id = 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').find((c) => !used.has(c)) || `S${spaces.length + 1}`;
+    setT({ ...t, spaces: [...spaces, { id, name: `قاعة ${id}`, capacity: 8, tables: 2, seatsPerTable: 4, hallPrice: 4000, minMinutes: 60, rentable: true, active: true }] });
+  };
   const plans = useCollection<IncPlan>('inc_plans');
   const [p, setP] = useState<Partial<IncPlan>>({ kind: 'subscription', period: 'month', currency: base.currency, coversSeat: true, coversDevice: false, coversRoom: false, minutes: null, active: true, overage: 'tariff' });
   const [day, setDay] = useState({ date: localParts(Date.now()).date, close: '', reason: '' });
@@ -37,7 +44,7 @@ export default function IncSettings({ tariffs, current }: { tariffs: Tariff[]; c
         {current ? (
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <Badge>من {current.effectiveFrom.slice(0, 16).replace('T', ' ')}</Badge>
-            <span>مقعد {num(current.seat)} · جهاز {num(current.device)} · قاعة {num(current.room)} {current.currency}/ساعة</span>
+            <span>مقعد {num(current.seat)} · جهاز {num(current.device)} {current.currency}/ساعة · {spacesOf(current).filter((x) => x.active).map((x) => `${x.name}: ${spaceSeatIds(x).length} مقعد، كاملة ${num(x.hallPrice)}/ساعة`).join(' · ')}</span>
             {current.seatConfirmed ? <Badge tone="green">سعر المقعد مؤكد</Badge> : (
               <Button size="sm" busy={busy === 'conf'} onClick={() => run('conf', () => confirmSeatPrice(me, current.id), 'تم تأكيد سعر المقعد')}>تأكيد سعر المقعد {num(current.seat)}</Button>
             )}
@@ -53,29 +60,48 @@ export default function IncSettings({ tariffs, current }: { tariffs: Tariff[]; c
           <Field label="العملة"><Input value={t.currency} onChange={(e) => setT({ ...t, currency: e.target.value.toUpperCase() })} /></Field>
           <Field label="المقعد للساعة"><Input type="number" {...n('seat')} /></Field>
           <Field label="بجهاز الأكاديمية (شامل المقعد)"><Input type="number" {...n('device')} /></Field>
-          <Field label="القاعة كاملة للساعة"><Input type="number" {...n('room')} /></Field>
           <Field label="الحد الأدنى (دقيقة)"><Input type="number" {...n('minMinutes')} /></Field>
           <Field label="بداية الدوام"><Input type="time" value={t.open} onChange={(e) => setT({ ...t, open: e.target.value })} /></Field>
           <Field label="نهاية الدوام"><Input type="time" value={t.close} onChange={(e) => setT({ ...t, close: e.target.value })} /></Field>
-          <Field label="عدد الطاولات"><Input type="number" {...n('tables')} /></Field>
-          <Field label="مقاعد كل طاولة"><Input type="number" {...n('seatsPerTable')} /></Field>
-          <Field label="سعة القاعة"><Input type="number" {...n('roomCapacity')} /></Field>
           <Field label="الأجهزة (مفصولة بفاصلة)"><Input value={t.devices.join('، ')} onChange={(e) => setT({ ...t, devices: e.target.value.split(/[,،]/).map((x) => x.trim()).filter(Boolean) })} /></Field>
           <Field label="أيام العمل (0=الأحد..6=السبت)"><Input value={t.workdays.join(',')} onChange={(e) => setT({ ...t, workdays: e.target.value.split(',').map(Number).filter((x) => x >= 0 && x <= 6) })} /></Field>
           <Field label="عتبة المكافأة (دقيقة مدفوعة)"><Input type="number" {...n('rewardThreshold')} /></Field>
           <Field label="دقائق المكافأة"><Input type="number" {...n('rewardMinutes')} /></Field>
           <Field label="صلاحية المكافأة (يوم، 0 بلا انتهاء)"><Input type="number" {...n('rewardValidDays')} /></Field>
         </div>
-        <p className="mt-2 text-xs text-muted">الجلسات الجارية تحتفظ بتعرفة بدايتها. أي تغيير في سعر المقعد يحتاج تأكيدا منفصلا قبل التشغيل.</p>
-        <Button className="mt-3" busy={busy === 'tariff'} onClick={() => run('tariff', () => saveTariff(me, { ...t, effectiveFrom: new Date(t.effectiveFrom).toISOString(), seatConfirmed: false }), 'حُفظت التعرفة (بانتظار تأكيد سعر المقعد)')}>حفظ التعرفة</Button>
+        <div className="mt-4 mb-2 flex items-center justify-between">
+          <div className="font-extrabold">القاعات</div>
+          <Button size="sm" variant="outline" onClick={addSpace}>إضافة قاعة</Button>
+        </div>
+        <div className="space-y-3">
+          {spaces.map((sp, i) => (
+            <div key={sp.id} className="rounded-lg border border-line p-3">
+              <div className="grid gap-3 sm:grid-cols-4 lg:grid-cols-8">
+                <Field label={`الاسم (${sp.id})`} className="sm:col-span-2"><Input value={sp.name} onChange={(e) => setSpace(i, { name: e.target.value })} /></Field>
+                <Field label="السعة"><Input type="number" min={1} value={sp.capacity} onChange={(e) => setSpace(i, { capacity: Number(e.target.value) || 0 })} /></Field>
+                <Field label="الطاولات"><Input type="number" min={0} value={sp.tables} onChange={(e) => setSpace(i, { tables: Math.max(0, Number(e.target.value) || 0) })} /></Field>
+                <Field label="مقاعد الطاولة"><Input type="number" min={0} value={sp.seatsPerTable} onChange={(e) => setSpace(i, { seatsPerTable: Math.max(0, Number(e.target.value) || 0) })} /></Field>
+                <Field label="القاعة كاملة/ساعة"><Input type="number" min={0} value={sp.hallPrice} onChange={(e) => setSpace(i, { hallPrice: Number(e.target.value) || 0 })} /></Field>
+                <Field label="حد أدنى (دقيقة)"><Input type="number" min={0} value={sp.minMinutes} onChange={(e) => setSpace(i, { minMinutes: Number(e.target.value) || 0 })} /></Field>
+                <div className="flex flex-col justify-end gap-1 text-sm">
+                  <label className="flex items-center gap-1"><input type="checkbox" checked={sp.rentable} onChange={(e) => setSpace(i, { rentable: e.target.checked })} /> تُستأجر كاملة</label>
+                  <label className="flex items-center gap-1"><input type="checkbox" checked={sp.active} onChange={(e) => setSpace(i, { active: e.target.checked })} /> مفعلة</label>
+                </div>
+              </div>
+              <div className="mt-1 text-xs text-muted">مقاعد الحاضنة فيها: {sp.tables * sp.seatsPerTable}</div>
+            </div>
+          ))}
+        </div>
+        <p className="mt-2 text-xs text-muted">لا تحذف قاعة لها جلسات أو حجوزات؛ أوقفها بإلغاء «مفعلة». استئجار القاعة كاملة يمنع بدء جلسات المقاعد فيها وقت الحجز، ولا يبدأ الاستئجار ومقاعدها مشغولة. الجلسات الجارية تحتفظ بتعرفة بدايتها. أي تغيير في سعر المقعد يحتاج تأكيدا منفصلا قبل التشغيل.</p>
+        <Button className="mt-3" busy={busy === 'tariff'} onClick={() => run('tariff', () => saveTariff(me, { ...t, effectiveFrom: new Date(t.effectiveFrom).toISOString(), seatConfirmed: false, tables: spaces[0]?.tables ?? 0, seatsPerTable: spaces[0]?.seatsPerTable ?? 0, room: spaces.find((x) => x.id === 'B')?.hallPrice ?? t.room, roomCapacity: spaces.find((x) => x.id === 'B')?.capacity ?? t.roomCapacity }), 'حُفظت التعرفة (بانتظار تأكيد سعر المقعد)')}>حفظ التعرفة</Button>
         {tariffs.length > 0 && (
-          <Table head={['يسري من', 'مقعد', 'جهاز', 'قاعة', 'الدوام', 'تأكيد المقعد', 'بواسطة']}>
+          <Table head={['يسري من', 'مقعد', 'جهاز', 'القاعات كاملة', 'الدوام', 'تأكيد المقعد', 'بواسطة']}>
             {[...tariffs].sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom)).map((x) => (
               <tr key={x.id}>
                 <Td>{x.effectiveFrom.slice(0, 16).replace('T', ' ')}</Td>
                 <Td>{num(x.seat)}</Td>
                 <Td>{num(x.device)}</Td>
-                <Td>{num(x.room)}</Td>
+                <Td className="text-xs">{spacesOf(x).map((y) => `${y.name} ${num(y.hallPrice)}`).join(' · ')}</Td>
                 <Td>{x.open}-{x.close}</Td>
                 <Td>{x.seatConfirmed ? <Badge tone="green">مؤكد</Badge> : <Badge tone="amber">غير مؤكد</Badge>}</Td>
                 <Td className="text-xs">{x.createdBy}</Td>

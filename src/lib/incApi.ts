@@ -25,6 +25,12 @@ import { db } from './firebase';
 import { nowISO } from './format';
 import { ACC, cashAccountFor, makeEntry, simpleLines } from './finance';
 import {
+  spacesOf,
+  spaceById,
+  spaceSeatIds,
+  seatSpace,
+  hallLockKey,
+  hallTariff,
   cappedEnd,
   canStartAt,
   computeCharge,
@@ -111,6 +117,9 @@ export interface IncSession {
   /** فترات الجهاز المنتهية (ملي ثانية من وقت الخادم) */
   deviceIntervals: (Interval & { device: string })[];
   bookingId?: string;
+  /** القاعة المستأجرة (جلسات القاعة) */
+  spaceId?: string;
+  spaceName?: string;
   startAt: Timestamp;
   endAt?: Timestamp;
   status: 'open' | 'closing' | 'closed';
@@ -150,21 +159,23 @@ export interface IncBooking {
   status: 'booked' | 'active' | 'closed' | 'cancelled';
   slots: string[];
   tariff: Tariff;
+  spaceId?: string;
+  spaceName?: string;
   sessionId?: string;
   notes?: string;
   by: string;
   createdAt: string;
 }
 
-export const seatIds = (t: Pick<Tariff, 'tables' | 'seatsPerTable'>) => {
-  const out: string[] = [];
-  for (let a = 1; a <= t.tables; a++) for (let b = 1; b <= t.seatsPerTable; b++) out.push(`T${a}-S${b}`);
-  return out;
+/** كل مقاعد الحاضنة في القاعات المفعلة */
+export const seatIds = (t: Partial<Tariff>) => spacesOf(t).filter((x) => x.active).flatMap(spaceSeatIds);
+export const seatLabel = (id?: string, t?: Partial<Tariff>) => {
+  const m = /^(?:([A-Za-z0-9]+):)?T(\d+)-S(\d+)$/.exec(id || '');
+  if (!m) return id || '';
+  const sp = t ? spaceById(t, m[1] || 'A') : undefined;
+  return `${sp ? sp.name + ' · ' : m[1] ? `قاعة ${m[1]} · ` : ''}طاولة ${m[2]} · مقعد ${m[3]}`;
 };
-export const seatLabel = (id?: string) => {
-  const m = /^T(\d+)-S(\d+)$/.exec(id || '');
-  return m ? `طاولة ${m[1]} · مقعد ${m[2]}` : id || '';
-};
+export const hallName = (t: Partial<Tariff>, id?: string) => spaceById(t, id)?.name || 'القاعة';
 
 /* ===================== التعرفة والخطط (الإدارة) ===================== */
 
@@ -381,6 +392,8 @@ async function startSeatSession_(
     if (s.exists()) throw new Error('المقعد مشغول. حدّث اللوحة واختر مقعدا آخر.');
     if (p.exists()) throw new Error('للعميل جلسة فردية مفتوحة بالفعل.');
     if (d?.exists()) throw new Error('الجهاز مستخدم حاليا.');
+    const hall = await tx.get(doc(db, 'inc_locks', hallLockKey(seatSpace(seat), roomSlots(now, now + 60_000)[0])));
+    if (hall.exists()) throw new Error('هذه القاعة مستأجرة كاملة الآن؛ اختر مقعدا في قاعة أخرى.');
     tx.set(seatLock, { sessionId: ref.id, customerId: c.id, at: serverTimestamp() });
     tx.set(personLock, { sessionId: ref.id, customerId: c.id, at: serverTimestamp() });
     if (devLock) tx.set(devLock, { sessionId: ref.id, customerId: c.id, at: serverTimestamp() });
@@ -703,10 +716,11 @@ async function payLaterDebt_(me: Me, sessionId: string, amount: number, method: 
 /* ===================== القاعة ===================== */
 
 /** تعارض الحجز مع دورات الأكاديمية التي تستخدم القاعة في نفس اليوم */
-export function courseConflict(courses: Course[], date: string, start: string, end: string) {
+export function courseConflict(courses: Course[], date: string, start: string, end: string, spaceId = 'B') {
   return courses.find(
     (c) =>
       c.usesMeetingRoom &&
+      (c.roomId || 'B') === spaceId &&
       ['open', 'running'].includes(c.status) &&
       (c.sessionDates || []).includes(date) &&
       c.startTime &&
@@ -716,19 +730,21 @@ export function courseConflict(courses: Course[], date: string, start: string, e
   );
 }
 
-async function bookRoom_(me: Me, c: Pick<Customer, 'id' | 'name'>, b: { date: string; start: string; end: string; people?: number; notes?: string }, tariff: Tariff, courses: Course[], closeOverride?: string) {
+async function bookRoom_(me: Me, c: Pick<Customer, 'id' | 'name'>, b: { date: string; start: string; end: string; people?: number; notes?: string; spaceId?: string }, tariff: Tariff, courses: Course[], closeOverride?: string) {
+  const sp = spaceById(tariff, b.spaceId);
+  if (!sp || !sp.active || !sp.rentable) throw new Error('هذه القاعة غير متاحة للاستئجار');
   if (b.end <= b.start) throw new Error('وقت النهاية قبل البداية');
   if (b.start < tariff.open || b.end > (closeOverride || tariff.close)) throw new Error('الحجز خارج الدوام');
-  if ((b.people || 0) > tariff.roomCapacity) throw new Error(`سعة القاعة ${tariff.roomCapacity}`);
-  const cc = courseConflict(courses, b.date, b.start, b.end);
-  if (cc) throw new Error(`القاعة محجوزة لدورة ${cc.name} (${cc.startTime}-${cc.endTime})`);
+  if ((b.people || 0) > sp.capacity) throw new Error(`سعة ${sp.name} ${sp.capacity}`);
+  const cc = courseConflict(courses, b.date, b.start, b.end, sp.id);
+  if (cc) throw new Error(`${sp.name} محجوزة لدورة ${cc.name} (${cc.startTime}-${cc.endTime})`);
   const slots = roomSlots(localToMs(b.date, b.start), localToMs(b.date, b.end));
   const ref = doc(collection(db, 'inc_bookings'));
   await runTransaction(db, async (tx) => {
-    const locks = await Promise.all(slots.map((x) => tx.get(doc(db, 'inc_locks', `room_${x}`))));
-    if (locks.some((l) => l.exists())) throw new Error('يتداخل مع حجز آخر للقاعة');
-    slots.forEach((x) => tx.set(doc(db, 'inc_locks', `room_${x}`), { bookingId: ref.id }));
-    tx.set(ref, clean({ ...b, customerId: c.id, customerName: c.name, status: 'booked', slots, tariff, by: me.name, createdAt: nowISO() }));
+    const locks = await Promise.all(slots.map((x) => tx.get(doc(db, 'inc_locks', hallLockKey(sp.id, x)))));
+    if (locks.some((l) => l.exists())) throw new Error(`يتداخل مع حجز آخر لـ${sp.name}`);
+    slots.forEach((x) => tx.set(doc(db, 'inc_locks', hallLockKey(sp.id, x)), { bookingId: ref.id }));
+    tx.set(ref, clean({ ...b, spaceId: sp.id, spaceName: sp.name, customerId: c.id, customerName: c.name, status: 'booked', slots, tariff: hallTariff(tariff, sp), by: me.name, createdAt: nowISO() }));
   });
   markDirty();
 }
@@ -736,7 +752,7 @@ async function bookRoom_(me: Me, c: Pick<Customer, 'id' | 'name'>, b: { date: st
 async function cancelBooking_(b: IncBooking, reason: string) {
   if (!reason.trim()) throw new Error('السبب إلزامي');
   const batch = writeBatch(db);
-  b.slots.forEach((x) => batch.delete(doc(db, 'inc_locks', `room_${x}`)));
+  b.slots.forEach((x) => batch.delete(doc(db, 'inc_locks', hallLockKey(b.spaceId || 'B', x))));
   batch.update(doc(db, 'inc_bookings', b.id), { status: 'cancelled', cancelReason: reason });
   await batch.commit();
 }
@@ -747,12 +763,20 @@ async function startRoom_(me: Me, b: IncBooking) {
   await runTransaction(db, async (tx) => {
     const bs = await tx.get(doc(db, 'inc_bookings', b.id));
     if (bs.data()?.status !== 'booked') throw new Error('الحجز ليس بانتظار البدء');
+    // القاعة تُستأجر كاملة: لا تبدأ ومقاعدها مشغولة
+    const sp = spaceById(b.tariff, b.spaceId);
+    const seats = sp ? spaceSeatIds(sp) : [];
+    const busy = await Promise.all(seats.map((x) => tx.get(doc(db, 'inc_locks', `seat_${x}`))));
+    const n = busy.filter((x) => x.exists()).length;
+    if (n) throw new Error(`في ${sp?.name} ${n} مقعد مشغول بجلسات مفتوحة؛ أنهِها أو انقلها لقاعة أخرى أولا`);
     tx.update(bs.ref, { status: 'active', sessionId: ref.id });
     tx.set(ref, {
       kind: 'room',
       customerId: b.customerId,
       customerName: b.customerName,
       bookingId: b.id,
+      spaceId: b.spaceId || 'B',
+      spaceName: b.spaceName || hallName(b.tariff, b.spaceId),
       device: null,
       deviceOnAt: null,
       deviceIntervals: [],

@@ -3,7 +3,7 @@ import { useAuth } from '../../lib/auth';
 import { useCollection } from '../../lib/store';
 import { useSettings } from '../../lib/hooks';
 import { can } from '../../lib/roles';
-import { recognizeSubscriptions, type IncSession, type IncSub } from '../../lib/incApi';
+import { recognizeSubscriptions, seatIds, type IncSession, type IncSub } from '../../lib/incApi';
 import { earnedSubscription, fmtMinutes, hhmmToMin, localParts, type Tariff } from '../../lib/incubator';
 import { exportExcel, exportPdf, type Report } from '../../lib/exporter';
 import { num, today } from '../../lib/format';
@@ -28,7 +28,7 @@ export default function Reports({ tariff }: { tariff: Tariff }) {
   const sum = (f: (s: IncSession) => number) => closed.reduce((a, s) => a + f(s), 0);
   const r = useMemo(() => {
     const days = Math.max(1, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
-    const capacity = days * tariff.tables * tariff.seatsPerTable * (hhmmToMin(tariff.close) - hhmmToMin(tariff.open));
+    const capacity = days * seatIds(tariff).length * (hhmmToMin(tariff.close) - hhmmToMin(tariff.open));
     const seatMin = closed.filter((s) => s.kind === 'seat').reduce((a, s) => a + (s.charge?.actualMinutes || 0), 0);
     return {
       count: closed.length,

@@ -12,6 +12,7 @@ import {
   requestExit,
   seatIds,
   seatLabel,
+  hallName,
   sessionCharge,
   setSessionDevice,
   startSeatSession,
@@ -19,7 +20,7 @@ import {
   type IncBooking,
   type IncSession,
 } from '../../lib/incApi';
-import { canStartAt, fmtMinutes, localParts, type Tariff } from '../../lib/incubator';
+import { canStartAt, fmtMinutes, localParts, spacesOf, spaceSeatIds, type Tariff } from '../../lib/incubator';
 import { money, num } from '../../lib/format';
 import type { Customer } from '../../lib/types';
 import { Badge, Button, Card, Empty, Field, Input, Modal, Select, cx, errorText, toast } from '../../ui';
@@ -49,7 +50,9 @@ export default function Board({ tariff }: { tariff: Tariff }) {
   const [sel, setSel] = useState<IncSession | null>(null);
   const bySeat = useMemo(() => new Map(open.data.filter((s) => s.kind === 'seat').map((s) => [s.seat!, s])), [open.data]);
   const devicesUsed = new Map(open.data.filter((s) => s.device).map((s) => [s.device!, s]));
-  const roomNow = open.data.find((s) => s.kind === 'room');
+  const hallsNow = open.data.filter((s) => s.kind === 'room');
+  const spaces = spacesOf(tariff).filter((x) => x.active);
+  const hallOf = (id: string) => hallsNow.find((h) => (h.spaceId || 'B') === id);
   const startCheck = canStartAt(Date.now(), tariff, closeOverride);
 
   return (
@@ -61,20 +64,30 @@ export default function Board({ tariff }: { tariff: Tariff }) {
       )}
       <div className="mb-3 flex flex-wrap gap-2 text-sm">
         <Badge tone="blue">الدوام {tariff.open} - {closeOverride || tariff.close}{closeOverride ? ' (ممدد)' : ''}</Badge>
-        <Badge>{open.data.filter((s) => s.kind === 'seat').length} من {tariff.tables * tariff.seatsPerTable} مقعد مشغول</Badge>
+        <Badge>{open.data.filter((s) => s.kind === 'seat').length} من {seatIds(tariff).length} مقعد مشغول</Badge>
         {tariff.devices.map((d) => (
           <Badge key={d} tone={devicesUsed.has(d) ? 'amber' : 'green'}>{d}: {devicesUsed.has(d) ? 'مستخدم' : 'متاح'}</Badge>
         ))}
-        <Badge tone={roomNow ? 'amber' : 'green'}>القاعة: {roomNow ? `مستخدمة (${roomNow.customerName})` : `متاحة · ${bookings.data.filter((b) => b.status === 'booked').length} حجز اليوم`}</Badge>
+        {spaces.filter((x) => x.rentable).map((sp) => {
+          const h = hallOf(sp.id);
+          return <Badge key={sp.id} tone={h ? 'amber' : 'green'}>{sp.name}: {h ? `مستأجرة (${h.customerName})` : `${bookings.data.filter((b) => b.status === 'booked' && (b.spaceId || 'B') === sp.id).length} حجز اليوم`}</Badge>;
+        })}
         {!startCheck.ok && <Badge tone="red">{startCheck.why}</Badge>}
       </div>
+      {spaces.filter((sp) => sp.tables * sp.seatsPerTable > 0).map((sp) => (
+      <div key={sp.id} className="mb-5">
+      <div className="mb-2 flex items-center gap-2">
+        <h3 className="font-extrabold">{sp.name}</h3>
+        <span className="text-xs text-muted">{spaceSeatIds(sp).filter((x) => bySeat.has(x)).length} / {spaceSeatIds(sp).length} مشغول</span>
+        {hallOf(sp.id) && <Badge tone="amber">مستأجرة كاملة الآن</Badge>}
+      </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {Array.from({ length: tariff.tables }, (_, ti) => (
+        {Array.from({ length: sp.tables }, (_, ti) => (
           <Card key={ti} className="p-3">
             <div className="mb-2 font-extrabold">طاولة {ti + 1}</div>
             <div className="grid grid-cols-2 gap-2">
-              {seatIds({ tables: tariff.tables, seatsPerTable: tariff.seatsPerTable })
-                .filter((x) => x.startsWith(`T${ti + 1}-`))
+              {spaceSeatIds(sp)
+                .filter((x) => x.replace(/^[^:]+:/, '').startsWith(`T${ti + 1}-`))
                 .map((seat) => {
                   const s = bySeat.get(seat);
                   const ch = s ? sessionCharge(s, closeOverride) : null;
@@ -83,7 +96,7 @@ export default function Board({ tariff }: { tariff: Tariff }) {
                     <button
                       key={seat}
                       data-seat={seat}
-                      onClick={() => (s ? setSel(s) : ops && setStart(seat))}
+                      onClick={() => (s ? setSel(s) : hallOf(sp.id) ? toast(`${sp.name} مستأجرة كاملة الآن`, true) : ops && setStart(seat))}
                       className={cx(
                         'min-h-[84px] rounded-lg border p-2 text-right text-xs transition-colors',
                         s ? (s.status === 'closing' ? 'border-amber-400 bg-amber-50' : 'border-brand bg-brand-soft') : 'border-line bg-white hover:border-brand'
@@ -108,12 +121,14 @@ export default function Board({ tariff }: { tariff: Tariff }) {
           </Card>
         ))}
       </div>
-      {roomNow && (
-        <Card className="mt-3 flex items-center justify-between p-3 text-sm">
-          <span>القاعة: <b>{roomNow.customerName}</b> · {fmtMinutes(sessionCharge(roomNow, closeOverride).charge.actualMinutes)}</span>
-          <Button size="sm" onClick={() => setSel(roomNow)}>فتح</Button>
+      </div>
+      ))}
+      {hallsNow.map((h) => (
+        <Card key={h.id} className="mt-3 flex items-center justify-between p-3 text-sm">
+          <span>{h.spaceName || hallName(tariff, h.spaceId)} (كاملة): <b>{h.customerName}</b> · {fmtMinutes(sessionCharge(h, closeOverride).charge.actualMinutes)}</span>
+          <Button size="sm" onClick={() => setSel(h)}>فتح</Button>
         </Card>
-      )}
+      ))}
       {open.loading && <Empty>جار التحميل…</Empty>}
       {start && <StartModal seat={start} tariff={tariff} busyDevices={devicesUsed} closeOverride={closeOverride} onClose={() => setStart(null)} />}
       {sel && <SessionModal s={open.data.find((x) => x.id === sel.id) || sel} tariff={tariff} freeSeats={seatIds(tariff).filter((x) => !bySeat.has(x))} busyDevices={devicesUsed} closeOverride={closeOverride} onClose={() => setSel(null)} />}
@@ -149,7 +164,7 @@ function StartModal({ seat, tariff, busyDevices, closeOverride, onClose }: { sea
   };
   const cur = tariff.currency;
   return (
-    <Modal title={`بدء جلسة · ${seatLabel(seat)}`} onClose={onClose} footer={<><Button variant="outline" onClick={onClose}>إلغاء</Button><Button onClick={submit} busy={busy}>بدء الجلسة</Button></>}>
+    <Modal title={`بدء جلسة · ${seatLabel(seat, tariff)}`} onClose={onClose} footer={<><Button variant="outline" onClick={onClose}>إلغاء</Button><Button onClick={submit} busy={busy}>بدء الجلسة</Button></>}>
       <div className="space-y-3">
         <Field label="العميل"><CustomerPicker value={c} onChange={setC} /></Field>
         {cov && (
@@ -233,7 +248,7 @@ function SessionModal({ s, tariff, freeSeats, busyDevices, closeOverride, onClos
   const live = sessionCharge(s, closeOverride);
   return (
     <Modal
-      title={`${s.customerName} · ${s.kind === 'room' ? 'القاعة' : seatLabel(s.seat)}`}
+      title={`${s.customerName} · ${s.kind === 'room' ? s.spaceName || hallName(tariff, s.spaceId) : seatLabel(s.seat, tariff)}`}
       onClose={onClose}
       wide
       footer={
@@ -260,7 +275,7 @@ function SessionModal({ s, tariff, freeSeats, busyDevices, closeOverride, onClos
           </Select>
           <Select className="w-auto" value="" onChange={(e) => e.target.value && run('move', () => moveSeat(s.id, e.target.value))}>
             <option value="">نقل إلى مقعد…</option>
-            {freeSeats.map((x) => <option key={x} value={x}>{seatLabel(x)}</option>)}
+            {freeSeats.map((x) => <option key={x} value={x}>{seatLabel(x, tariff)}</option>)}
           </Select>
         </div>
       )}

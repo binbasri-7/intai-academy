@@ -81,6 +81,8 @@ export interface Course {
   customerName?: string;
   /** تستخدم الدورة قاعة الاجتماعات (تمنع حجز القاعة في الحاضنة وقت الدورة) */
   usesMeetingRoom?: boolean;
+  /** القاعة التي تستخدمها الدورة (A قاعة الأكاديمية، B قاعة المؤسسة الثانية...) */
+  roomId?: string;
   /** وقت بداية ونهاية الدورة HH:MM (للتعارض مع حجز القاعة) */
   startTime?: string;
   endTime?: string;

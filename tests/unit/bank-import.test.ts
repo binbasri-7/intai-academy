@@ -12,7 +12,7 @@ describe('برومت الاستيراد والقالب', () => {
   });
   it('الأعمدة القديمة بنفس الترتيب والجديدة في النهاية', () => {
     expect(TEMPLATE_HEADERS.slice(0, 11)).toEqual(['التاريخ', 'المرجع', 'البيان', 'سحب (مدين)', 'إيداع (دائن)', 'الرصيد', 'العملة', 'المصرف', 'الحساب المقابل', 'الشخص', 'ملاحظات']);
-    expect(TEMPLATE_HEADERS.slice(11)).toEqual(['الوقت', 'رقم الطرف']);
+    expect(TEMPLATE_HEADERS.slice(11)).toEqual(['الوقت', 'رقم الطرف', 'مطابق في النظام']);
   });
 });
 
@@ -37,5 +37,28 @@ describe('المقارنة بالقيود الموجودة', () => {
     const a = lockKey(src, { date: '2026-12-03', dir: 'in', amount: 1, currency: 'YER', ref: '0012345' });
     const b = lockKey(src, { date: '2026-12-03', dir: 'in', amount: 1, currency: 'YER', ref: '12345' });
     expect(a).not.toBe(b);
+  });
+});
+
+import { existingSheetRows, EXISTING_SHEET, MATCHED_SHEET } from '../../src/lib/bankImport';
+describe('القالب يتضمن العمليات المسجلة', () => {
+  const scope = { source: 'مصرف المشقاص', account: '254304583', currency: 'YER', from: '2026-12-01', to: '2026-12-10' };
+  it('حركات الصندوق بعملة الكشف في الفترة ±3 أيام فقط', () => {
+    const moves = [
+      { id: 'pay_1', date: '2026-11-29', dir: 'in' as const, amount: 6700, currency: 'YER', person: 'باوزير', source: 'course', label: 'سند 120' },
+      { id: 'x2', date: '2026-11-20', dir: 'in' as const, amount: 1, currency: 'YER' },
+      { id: 'x3', date: '2026-12-05', dir: 'out' as const, amount: 7000, currency: 'SAR' },
+      { id: 'row_1', date: '2026-12-05', dir: 'out' as const, amount: 1, currency: 'YER' },
+    ];
+    const r = existingSheetRows(moves, scope);
+    expect(r).toEqual([['pay_1', '2026-11-29', '', '', '', 6700, 'YER', 'باوزير', 'دفعة دورة', 'سند 120']]);
+  });
+  it('البرومت يطلب المطابقة والسؤال عن المشتبه قبل إعداد الملف', () => {
+    const p = buildAIPrompt(scope, []);
+    expect(p).toContain(EXISTING_SHEET);
+    expect(p).toContain(MATCHED_SHEET);
+    expect(p).toContain('هل هذه العملية نفس الموجودة أم عملية مستقلة؟');
+    expect(p).toContain('سلّم الملف النهائي فقط بعد حسم كل الأسئلة');
+    expect(TEMPLATE_HEADERS[13]).toBe('مطابق في النظام');
   });
 });

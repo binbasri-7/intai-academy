@@ -7,7 +7,7 @@ import { ACC, cutoffOf, makeEntry, simpleLines } from '../../lib/finance';
 import { actor, reserveNumbers } from '../../lib/finApi';
 import { notify } from '../../lib/ops';
 import { addDays, classify, lockKey, sourceKey, trustedRef, type Classified, type ExistingMove } from '../../lib/dedupe';
-import { TEMPLATE_HEADERS, buildAIPrompt, movesFromEntries, type ImportScope } from '../../lib/bankImport';
+import { EXISTING_HEADERS, EXISTING_SHEET, MATCHED_SHEET, TEMPLATE_HEADERS, buildAIPrompt, existingSheetRows, movesFromEntries, type ImportScope } from '../../lib/bankImport';
 import { CURRENCY_LABEL, fmtDate, nowISO, num, toISO, today } from '../../lib/format';
 import type { FinCurrency, FinEntry } from '../../lib/types';
 import { Badge, Button, Card, Empty, Field, Input, Select, Table, Tabs, Td, errorText, toast } from '../../ui';
@@ -49,6 +49,8 @@ interface Row {
   reason?: string;
   match?: ExistingMove;
   linkable?: boolean;
+  /** حسمها الذكاء الاصطناعي بأنها مسجلة مسبقا */
+  aiMatched?: boolean;
   key: string;
   decision: Decision;
   balance?: number;
@@ -83,7 +85,7 @@ const toNum = (v: unknown) => {
   return isFinite(n) ? Math.abs(n) : 0;
 };
 
-export async function downloadTemplate(accounts: Accs) {
+export async function downloadTemplate(accounts: Accs, ctx?: { scope: ImportScope; existing: ExistingMove[] }) {
   const XLSX = await import('xlsx');
   const wb = XLSX.utils.book_new();
   wb.Workbook = { Views: [{ RTL: true }] } as any;
@@ -94,6 +96,17 @@ export async function downloadTemplate(accounts: Accs) {
   ]);
   ws['!cols'] = [12, 22, 44, 12, 12, 12, 8, 10, 14, 22, 20, 8, 16].map((wch) => ({ wch }));
   XLSX.utils.book_append_sheet(wb, ws, 'الكشف');
+  if (ctx) {
+    const rowsX = existingSheetRows(ctx.existing, ctx.scope);
+    const ex = XLSX.utils.aoa_to_sheet([
+      [`العمليات المسجلة في النظام: ${ctx.scope.source} ${ctx.scope.account} (${ctx.scope.currency}) من ${ctx.scope.from} إلى ${ctx.scope.to} ±3 أيام — للمقارنة فقط، لا تُعدل`],
+      EXISTING_HEADERS,
+      ...rowsX,
+    ]);
+    ex['!cols'] = [26, 12, 20, 36, 12, 12, 8, 22, 14, 36].map((wch) => ({ wch }));
+    XLSX.utils.book_append_sheet(wb, ex, EXISTING_SHEET);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([TEMPLATE_HEADERS]), MATCHED_SHEET);
+  }
   const accs = XLSX.utils.aoa_to_sheet([
     ['رقم الحساب', 'اسم الحساب', 'النوع'],
     ...accounts.leaves.filter((a) => a.active).map((a) => [a.number, a.name, a.kind === 'revenue' ? 'إيراد' : a.kind === 'expense' ? 'مصروف' : a.kind === 'asset' ? 'أصل' : 'حقوق/خصوم']),
@@ -115,10 +128,11 @@ export async function downloadTemplate(accounts: Accs) {
     ['- رسوم الطلاب المسجلة في النظام لا تُستورد مرة أخرى؛ تكتشفها الشاشة تلقائيا.'],
     ['- المرجع يُكتب نصا كما هو (بالأصفار الأولى). العمودان الأخيران: الوقت (إن وجد) ورقم الطرف (إن وجد).'],
     ['- ورقة "مراجعة" (اختيارية): الحالات غير الواضحة أو خارج النطاق أو المشتبه بتكرارها، بنفس الأعمدة.'],
+    ['- ورقة "' + EXISTING_SHEET + '": ما سجله النظام مسبقا للفترة (لا تُعدل). ما يطابقها من الكشف يوضع في ورقة "' + MATCHED_SHEET + '" مع رقم النظام في عمود "مطابق في النظام"، ولا يُستورد.'],
   ]);
   help['!cols'] = [{ wch: 110 }];
   XLSX.utils.book_append_sheet(wb, help, 'تعليمات');
-  XLSX.writeFile(wb, 'قالب_استيراد_كشف_الحساب.xlsx');
+  XLSX.writeFile(wb, ctx ? `قالب_استيراد_${ctx.scope.currency}_${ctx.scope.from}_${ctx.scope.to}.xlsx` : 'قالب_استيراد_كشف_الحساب.xlsx');
 }
 
 export default function BankImport({ accounts }: { accounts: Accs }) {
@@ -158,6 +172,24 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
       toast('انسخ البرومت من المربع يدويا', true);
     }
   };
+  const loadExisting = async () => {
+    const es = await getDocs(query(collection(db, 'fin_entries'), where('accounts', 'array-contains', bank)));
+    return movesFromEntries(es.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FinEntry, 'id'>) })), bank, src);
+  };
+  const [tplBusy, setTplBusy] = useState(false);
+  const getTemplate = async () => {
+    if (!scopeOk) return toast('حدد المصدر والحساب والعملة والفترة أولا ليتضمن القالب العمليات المسجلة', true);
+    setTplBusy(true);
+    try {
+      const existing = await loadExisting();
+      await downloadTemplate(accounts, { scope, existing });
+      toast(`نُزّل القالب ومعه ${existingSheetRows(existing, scope).length} عملية مسجلة في النظام للمقارنة`);
+    } catch (e) {
+      toast(errorText(e), true);
+    } finally {
+      setTplBusy(false);
+    }
+  };
   const [rows, setRows] = useState<Row[] | null>(null);
   const [fileName, setFileName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -172,10 +204,10 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
       const XLSX = await import('xlsx');
       const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true });
       // القيود الموجودة على الصندوق (كل المصادر: دفعات الدورات والمنتجات والخدمات والحاضنة والبوفيه واليدوي والمستورد والمعلق)
-      const es = await getDocs(query(collection(db, 'fin_entries'), where('accounts', 'array-contains', bank)));
-      const existing = movesFromEntries(es.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FinEntry, 'id'>) })), bank, src);
+      const existing = await loadExisting();
+      const systemIds = new Map(existing.map((m) => [m.id, m]));
       const out: Row[] = [];
-      for (const sheetName of wb.SheetNames.filter((n) => !['الحسابات', 'تعليمات'].includes(n))) {
+      for (const sheetName of wb.SheetNames.filter((n) => !['الحسابات', 'تعليمات', EXISTING_SHEET].includes(n))) {
         const aoa = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[sheetName], { header: 1, raw: false, defval: '' });
         const hi = aoa.findIndex((r) => r.some((c) => String(c).includes('التاريخ')));
         if (hi < 0) continue;
@@ -184,7 +216,7 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
         const C = {
           date: col('التاريخ'), ref: col('المرجع'), desc: col('البيان'), out: col('سحب', 'مدين'), in: col('إيداع', 'ايداع', 'دائن'),
           cur: col('العملة'), bal: col('الرصيد'), counter: col('الحساب المقابل', 'التصنيف'), person: col('الشخص'), notes: col('ملاحظات'),
-          time: col('الوقت'), party: col('رقم الطرف'),
+          time: col('الوقت'), party: col('رقم الطرف'), matched: col('مطابق في النظام'),
         };
         if (C.out < 0 && C.in < 0) continue;
         const raw = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[sheetName], { header: 1, raw: true, defval: '' });
@@ -205,7 +237,15 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
             ...base, i: out.length + 1, sheet: sheetName, time: get(r, C.time), notes: get(r, C.notes), counter, status: 'new', key: lockKey(src, base), decision: 'import',
             balance: get(r, C.bal) !== '' ? toNum(x[C.bal]) * (get(r, C.bal).startsWith('-') ? -1 : 1) : undefined,
           };
+          const matchedId = get(r, C.matched);
+          const sysMatch = matchedId ? systemIds.get(matchedId) : undefined;
           if (['8-12345678-1234567', '8-87654321-7654321'].includes(row.ref)) Object.assign(row, { status: 'invalid', reason: 'سطر مثال من القالب' });
+          else if (matchedId || sheetName === MATCHED_SHEET) {
+            // حسمها الذكاء الاصطناعي (بعد سؤالك) بأنها مسجلة مسبقا: لا تُستورد
+            if (sysMatch && sysMatch.dir === dir && Math.abs(sysMatch.amount - amount) < 0.01)
+              Object.assign(row, { status: 'duplicate', reason: `مطابقة مؤكدة في ملف الذكاء الاصطناعي: ${sysMatch.label || sysMatch.id}${!sysMatch.bankLinked && sysMatch.source !== 'bank' ? ' — تُربط بمرجع الكشف دون قيد جديد' : ''}`, match: sysMatch, linkable: !sysMatch.bankLinked && sysMatch.source !== 'bank', aiMatched: true });
+            else Object.assign(row, { status: 'possible', reason: sysMatch ? `قيل إنها مطابقة لـ${sysMatch.label || matchedId} لكن المبلغ أو الاتجاه مختلف` : `رقم النظام «${matchedId || 'فارغ'}» غير موجود على هذا الصندوق`, match: sysMatch });
+          }
           else if (!date || !amount || (inAmt > 0 && outAmt > 0)) Object.assign(row, { status: 'invalid', reason: !date ? 'تاريخ غير مفهوم' : !amount ? 'لا يوجد مبلغ' : 'سحب وإيداع في نفس السطر' });
           else if (currency !== scope.currency) Object.assign(row, { status: 'out_of_range', reason: `عملة ${currency} تختلف عن عملة الكشف المختارة` });
           else if (date <= cutoff) Object.assign(row, { status: 'archive', reason: `قبل ${fmtDate(cutoff)}: موجود في الأرشيف` });
@@ -238,7 +278,7 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
         }
         prev = row.balance;
       });
-      out.forEach((r) => (r.decision = r.status === 'new' ? 'import' : REVIEW.includes(r.status) ? 'pending' : 'exclude'));
+      out.forEach((r) => (r.decision = r.status === 'new' ? 'import' : REVIEW.includes(r.status) ? 'pending' : r.aiMatched && r.linkable && canLink ? 'link' : 'exclude'));
       setRows(out);
       setView(out.some((r) => r.decision === 'pending') ? 'review' : 'all');
     } catch (e) {
@@ -368,10 +408,13 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
         <div className="mt-4 rounded-xl bg-brand-soft p-4">
           <div className="font-extrabold text-brand-dark">2. القالب والبرومت لأي ذكاء اصطناعي</div>
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={() => downloadTemplate(accounts)}>تنزيل القالب</Button>
+            <Button size="sm" variant="outline" busy={tplBusy} disabled={!scopeOk} onClick={getTemplate}>تنزيل القالب مع العمليات المسجلة</Button>
             <Button size="sm" onClick={copyPrompt} disabled={!scopeOk}>نسخ البرومت</Button>
             <Button size="sm" variant="ghost" onClick={() => setShowPrompt((v) => !v)}>{showPrompt ? 'إخفاء البرومت' : 'عرض البرومت'}</Button>
           </div>
+          <p className="mt-2 text-xs text-ink-2">
+            القالب يتضمن ورقة «{EXISTING_SHEET}» بكل ما سجله النظام على هذا الصندوق بعملة الكشف في الفترة ±3 أيام. ارفع القالب والكشف مع البرومت: يطابق الذكاء الاصطناعي كل عملية، ويضع المسجلة مسبقا في ورقة «{MATCHED_SHEET}» برقمها، ويسألك عن المشتبهات قبل أن يسلّم الملف.
+          </p>
           {showPrompt && <textarea readOnly value={prompt} data-testid="ai-prompt" className="mt-3 h-64 w-full rounded-lg border border-line bg-white p-3 text-xs leading-6" />}
         </div>
         <div className="mt-4 flex flex-wrap items-end gap-3">

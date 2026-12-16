@@ -10,6 +10,7 @@ import { ACC, makeEntry } from './finance';
 import { applyBoxMove, r2, rq, validQty, weightedAvg, type BoxMove, type BoxState, type BufItem, type CountLineInput, type CountSummary } from './buffet';
 import { markDirty } from './session';
 import type { EntryLine } from './types';
+import { logged } from './audit';
 
 type Me = { id: string; name: string };
 const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-5);
@@ -78,7 +79,7 @@ const L = (account: string, debit: number, credit: number, note?: string): Entry
 
 /* ===================== الأصناف ===================== */
 
-export async function saveItem(me: Me, it: Omit<BufItem, 'id' | 'stock' | 'avgCost'> & { id?: string }) {
+async function saveItem_(me: Me, it: Omit<BufItem, 'id' | 'stock' | 'avgCost'> & { id?: string }) {
   if (!it.name.trim()) throw new Error('اسم الصنف');
   const ref = it.id ? doc(db, 'buf_items', it.id) : doc(collection(db, 'buf_items'));
   await runTransaction(db, async (tx) => {
@@ -90,7 +91,7 @@ export async function saveItem(me: Me, it: Omit<BufItem, 'id' | 'stock' | 'avgCo
 }
 
 /** تغيير سعر البيع بتاريخ سريان (يُحفظ التاريخ ولا يُعدل السابق) */
-export async function addPrice(me: Me, item: BufItem, from: string, price: number) {
+async function addPrice_(me: Me, item: BufItem, from: string, price: number) {
   await runTransaction(db, async (tx) => {
     const ref = doc(db, 'buf_items', item.id);
     const s = (await tx.get(ref)).data() as BufItem;
@@ -120,7 +121,7 @@ export async function compressImage(file: File, max = 1200): Promise<string> {
  * شراء (فاتورة بعدة أصناف): يزيد المخزون مرة واحدة ويحدّث متوسط التكلفة المرجح.
  * الدفع من نقد البوفيه أو تموله الأكاديمية مباشرة. الشراء بتاريخ داخل فترة جرد معتمدة يُمنع (يتطلب إعادة تسوية).
  */
-export async function addPurchase(me: Me, p: Omit<BufPurchase, 'id' | 'by' | 'createdAt' | 'entryIds' | 'total'>, attachment?: string, opId = rid()) {
+async function addPurchase_(me: Me, p: Omit<BufPurchase, 'id' | 'by' | 'createdAt' | 'entryIds' | 'total'>, attachment?: string, opId = rid()) {
   if (!p.lines.length) throw new Error('أضف صنفا واحدا على الأقل');
   const ref = doc(db, 'buf_purchases', `pur_${opId}`);
   const total = r2(p.lines.reduce((a, l) => a + l.totalCost, 0));
@@ -178,7 +179,7 @@ export async function addPurchase(me: Me, p: Omit<BufPurchase, 'id' | 'by' | 'cr
  * عهدة من صندوق عام، سداد تمويل للأكاديمية، أو تسوية تمويل (الإدارة).
  * العهدة والسداد تحويلات داخلية متوازنة بانتظار الاعتماد، وليست إيرادا أو مصروفا.
  */
-export async function boxMove(me: Me, kind: 'custody' | 'repay' | 'waive', amount: number, reason: string, opId = rid()) {
+async function boxMove_(me: Me, kind: 'custody' | 'repay' | 'waive', amount: number, reason: string, opId = rid()) {
   if (!reason.trim()) throw new Error('البيان/السبب إلزامي');
   const mRef = doc(db, 'buf_moves', `mv_${kind}_${opId}`);
   await runTransaction(db, async (tx) => {
@@ -209,7 +210,7 @@ export async function boxMove(me: Me, kind: 'custody' | 'repay' | 'waive', amoun
 }
 
 /** بيع مسجل فرديا (اختياري): يخرج من المخزون فورا، ويُحسب في الجرد مرة واحدة */
-export async function recordSale(me: Me, item: BufItem, qty: number, amount: number, opId = rid()) {
+async function recordSale_(me: Me, item: BufItem, qty: number, amount: number, opId = rid()) {
   const mRef = doc(db, 'buf_moves', `mv_sale_${opId}`);
   await runTransaction(db, async (tx) => {
     if ((await tx.get(mRef)).exists()) return;
@@ -231,7 +232,7 @@ export async function recordSale(me: Me, item: BufItem, qty: number, amount: num
 
 /* ===================== الجرد ===================== */
 
-export async function saveCountDraft(me: Me, c: Omit<BufCount, 'by' | 'updatedAt' | 'status'> & { status?: BufCount['status'] }) {
+async function saveCountDraft_(me: Me, c: Omit<BufCount, 'by' | 'updatedAt' | 'status'> & { status?: BufCount['status'] }) {
   await runTransaction(db, async (tx) => {
     const ref = doc(db, 'buf_counts', c.id);
     const ex = await tx.get(ref);
@@ -244,7 +245,7 @@ export async function saveCountDraft(me: Me, c: Omit<BufCount, 'by' | 'updatedAt
  * اعتماد الجرد: يقفل الفترة، يحدّث المخزون للفعلي مرة واحدة، يضيف المحصل لنقد البوفيه،
  * وينشئ قيد تسوية معلقا للمحاسب. إعادة الاعتماد لا تكرر شيئا (الحالة confirmed).
  */
-export async function confirmCount(me: Me, c: BufCount, summary: CountSummary) {
+async function confirmCount_(me: Me, c: BufCount, summary: CountSummary) {
   if (summary.errors.length) throw new Error(summary.errors[0]);
   await runTransaction(db, async (tx) => {
     const ref = doc(db, 'buf_counts', c.id);
@@ -302,8 +303,18 @@ export async function periodMoves(fromExclusive: string | undefined, to: string)
   return { purchased, sold };
 }
 
-export async function deleteDraftCount(id: string) {
+async function deleteDraftCount_(id: string) {
   const b = writeBatch(db);
   b.delete(doc(db, 'buf_counts', id));
   await b.commit();
 }
+
+/* ---------- تسجيل العمليات في سجل العمليات ---------- */
+export const saveItem = logged('buffet', 'حفظ صنف', saveItem_);
+export const addPrice = logged('buffet', 'تعديل سعر صنف', addPrice_);
+export const addPurchase = logged('buffet', 'تسجيل مشتريات', addPurchase_);
+export const boxMove = logged('buffet', 'حركة صندوق البوفيه', boxMove_);
+export const recordSale = logged('buffet', 'تسجيل مبيعات', recordSale_);
+export const saveCountDraft = logged('buffet', 'حفظ جرد (مسودة)', saveCountDraft_);
+export const confirmCount = logged('buffet', 'تأكيد جرد', confirmCount_);
+export const deleteDraftCount = logged('buffet', 'حذف جرد مسودة', deleteDraftCount_);

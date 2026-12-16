@@ -14,6 +14,7 @@ import type { Account, Course, Customer, Enrollment, FinEntry, Payment, Sale, St
 import { Badge, Button, Card, Table, Td, errorText, toast } from '../../ui';
 import { FIRST_MONTH, monthsBetween } from './common';
 import BoxMerge from './BoxMerge';
+import { audit } from '../../lib/audit';
 
 /* ---------- مطابقة الأسماء ---------- */
 const tokens = (s: string) =>
@@ -100,6 +101,7 @@ export default function Migration() {
       if (!hist) return;
       const r = await writeHistory(hist, setProgress);
       setHistDone(r.written ? `أُضيف ${r.written} سجل (دورات وطلاب وتسجيلات وعملاء وطلبات).` : 'كل البيانات موجودة مسبقا، لم يُضف شيء.');
+      void audit('migration', 'بناء البيانات السابقة من الأرشيف');
       toast('تم بناء البيانات السابقة');
     });
 
@@ -145,6 +147,7 @@ export default function Migration() {
         financeEnabled: true,
       });
       setMigrated(`أُضيف ${accs.length} حساب، وتُرحل ${res.written} قيد (وتُجوهل ${res.skipped} موجود مسبقا).`);
+      void audit('migration', 'ترحيل الأرشيف');
       toast('تم ترحيل الأرشيف');
     });
 
@@ -157,6 +160,7 @@ export default function Migration() {
         setProgress(`إقفال ${monthName(m)}`);
         await lockMonth(m, profile!.name);
       }
+      void audit('migration', 'إقفال أشهر الأرشيف');
       toast(`تم إقفال الأشهر حتى ${monthName(lastArchiveMonth)}`);
     });
 
@@ -223,6 +227,7 @@ export default function Migration() {
         await updateDoc(doc(db, 'accounts', accId), { payments });
         n += rows.length;
       }
+      void audit('migration', 'ربط دفعات بسندات الأرشيف');
       toast(`تم ربط ${n} دفعة بسنداتها في الأرشيف`);
       await analyze();
     });
@@ -258,6 +263,7 @@ export default function Migration() {
         if (await linkExistingSale(d.id, settings)) s++;
       }
       setSync(`أُنشئ ${p} سند قبض لدفعات الطلاب و${s} لمبيعات المنتجات.`);
+      void audit('migration', 'مزامنة الأرشيف');
       toast('تمت المزامنة');
     });
 

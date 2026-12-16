@@ -10,6 +10,7 @@ import { useFinMonths } from '../../lib/finHooks';
 import { CURRENCY_LABEL, fmtDate, nowISO, num, today } from '../../lib/format';
 import type { FinEntry } from '../../lib/types';
 import { Badge, Button, Table, Td, errorText, toast } from '../../ui';
+import { audit } from '../../lib/audit';
 
 async function loadEntries() {
   const s = await getDocs(query(collection(db, 'fin_entries'), where('accounts', 'array-contains-any', [...OLD_BOXES, MAIN_BOX])));
@@ -88,6 +89,7 @@ export default function BoxMerge() {
       const fixMap = Object.fromEntries(Object.entries(settings.methodAccounts || {}).map(([k, v]) => [k, OLD_BOXES.includes(v) ? ACC.mainBox : v]));
       await saveSettings({ ...settings, methodAccounts: { ...fixMap, 'المشقاص': ACC.mainBox, 'مصرف المشقاص': ACC.mainBox, 'العمقي': ACC.mainBox, 'نقدا': ACC.pettyBox, 'نقد': ACC.pettyBox } });
       await setDoc(doc(db, 'migrations', `boxmerge_${Date.now()}`), { kind: 'boxmerge', at, by: profile!.name, rewritten: plan.rewrites.map((r) => r.id), adjustments: adj, lockedMonths: plan.lockedMonths, before: plan.before, mainBefore: plan.mainBefore, mainAfter: plan.mainAfter });
+      void audit('migration', 'دمج الصناديق القديمة في الصندوق الرئيسي', { rewritten: plan.rewrites.length, adjustments: adj.length });
       setDone(`أُعيد توجيه ${plan.rewrites.length} قيد، وأُنشئ ${adj.length} قيد تسوية معلق (ثبّته من «بانتظار التثبيت»). أوقف الحسابين بعد تثبيت التسوية.`);
       await preview();
     } catch (e) {
@@ -106,6 +108,7 @@ export default function BoxMerge() {
       for (const id of OLD_BOXES) {
         if ((await getDoc(doc(db, 'fin_accounts', id))).exists()) await updateDoc(doc(db, 'fin_accounts', id), { active: false, cash: null, note: 'أُوقف بعد دمجه في الصندوق الرئيسي ومطابقة رصيده' });
       }
+      void audit('migration', 'إيقاف حسابي المشقاص والعمقي');
       toast('أُوقف الحسابان');
     } catch (e) {
       toast(errorText(e), true);

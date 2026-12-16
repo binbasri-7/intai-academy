@@ -13,8 +13,30 @@ export interface UserProfile {
   phone?: string;
   /** المواضيع التي أوقف المستخدم إشعاراتها */
   mute?: NotifyTopic[];
+  /** أوقات الدوام للبصمة (تحددها الإدارة من صفحة المستخدمين) */
+  schedule?: WorkSchedule;
   createdAt?: string;
   updatedAt?: string;
+}
+
+/** أوقات دوام شخص: أيام العمل والبداية والنهاية (HH:MM بتوقيت اليمن) */
+export interface WorkSchedule {
+  /** يُتابع حضوره بالبصمة */
+  enabled: boolean;
+  /** أيام العمل: 0 الأحد ... 6 السبت */
+  days: number[];
+  start: string;
+  end: string;
+  /** أوقات مختلفة ليوم بعينه */
+  perDay?: Record<string, { start: string; end: string }>;
+  /** دقائق السماح قبل احتساب التأخير */
+  graceMin: number;
+  /** دقائق السماح قبل احتساب الخروج المبكر */
+  earlyGraceMin?: number;
+  /** يشترط البصمة الحيوية (بصمة الإصبع/الوجه/قفل الجهاز) */
+  requireBiometric?: boolean;
+  /** تاريخ بدء المتابعة (لا غياب قبله) */
+  since?: string;
 }
 
 export interface Student {
@@ -197,6 +219,19 @@ export interface Settings {
   services?: ServiceDef[];
   /** نص رسالة تذكير السداد. المتغيرات: {الاسم} {المبلغ} {المقابل} */
   reminderText?: string;
+  /** إعدادات البصمة العامة */
+  attendance?: AttendanceSettings;
+}
+
+export interface AttendanceSettings {
+  /** نطاق المقر: البصمة خارجه تُرفض أو تُعلَّم */
+  geofence?: { lat: number; lng: number; radius: number } | null;
+  /** يشترط الموقع عند البصمة */
+  requireLocation?: boolean;
+  /** فتح صفحة البصمة مباشرة بعد تسجيل الدخول في أيام الدوام */
+  openAfterLogin?: boolean;
+  /** أيام لا تُقبل بعدها طلبات تصحيح البصمة */
+  requestDays?: number;
 }
 
 /* ===================== المالية ===================== */

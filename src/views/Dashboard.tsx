@@ -12,6 +12,72 @@ import { useMyCourses } from './Courses';
 import { periodTotals } from './finance/Finance';
 import TasksPanel from './Tasks';
 import Collections from './Collections';
+import { useAuditRange, AuditTable } from './AuditLog';
+import { STATUS_TEXT, dayReport, fmtMin, localDay, type DayMark, type Punch } from '../lib/attendance';
+import { useUsers } from '../lib/hooks';
+import type { UserProfile } from '../lib/types';
+
+/** بصمتي اليوم */
+function MyAttendanceCard({ me }: { me: UserProfile }) {
+  const day = localDay(Date.now());
+  const punches = useCollection<Punch>('att_punches', [['uid', me.id], ['day', day]]);
+  const marks = useCollection<DayMark>('att_days', [['day', day]]);
+  if (!me.schedule?.enabled) return null;
+  const r = dayReport(me.schedule, day, punches.data, marks.data.filter((m) => !m.uid || m.uid === me.id), Date.now());
+  return (
+    <a href="#/attendance" className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-line bg-white p-4 hover:border-brand">
+      <div>
+        <div className="font-extrabold">بصمتي اليوم: {r.mark ? 'إجازة/عطلة' : r.shift ? (r.status === 'future' ? 'لم تبصم بعد' : STATUS_TEXT[r.status]) : 'ليس يوم دوام'}</div>
+        <div className="text-sm text-muted">
+          {r.firstIn !== undefined ? `الدخول ${fmtMin(r.firstIn)}` : `الدوام ${me.schedule.start} – ${me.schedule.end}`}
+          {r.lateMin ? ` · تأخير ${r.lateMin} د` : ''}
+          {r.workedMin ? ` · العمل ${fmtMin(r.workedMin)} س` : ''}
+        </div>
+      </div>
+      <span className="text-sm font-bold text-brand">البصمة ‹</span>
+    </a>
+  );
+}
+
+/** حضور اليوم وآخر العمليات (الإدارة) */
+function ManagerAttendanceCard() {
+  const day = localDay(Date.now());
+  const users = useUsers();
+  const punches = useCollection<Punch>('att_punches', [['day', day]]);
+  const marks = useCollection<DayMark>('att_days', [['day', day]]);
+  const tracked = users.data.filter((u) => u.active && u.schedule?.enabled);
+  const reps = tracked.map((u) => ({ u, r: dayReport(u.schedule, day, punches.data.filter((p) => p.uid === u.id), marks.data.filter((m) => !m.uid || m.uid === u.id), Date.now()) }));
+  const due = reps.filter((x) => x.r.shift && !x.r.mark);
+  if (!tracked.length) return null;
+  return (
+    <Card className="mb-6">
+      <div className="flex items-center justify-between border-b border-line p-4">
+        <div className="font-extrabold">حضور اليوم</div>
+        <Button size="sm" variant="ghost" onClick={() => go('attendance/today')}>التفاصيل</Button>
+      </div>
+      <div className="grid gap-3 p-4 sm:grid-cols-4">
+        <Stat label="عليهم دوام" value={due.length} />
+        <Stat label="حضروا" value={due.filter((x) => x.r.pairs.length).length} />
+        <Stat label="متأخرون" value={due.filter((x) => x.r.lateMin > 0).length} sub={due.filter((x) => x.r.lateMin > 0).map((x) => `${x.u.name.split(' ')[0]} ${x.r.lateMin}د`).join('، ')} />
+        <Stat label="لم يبصموا" value={due.filter((x) => !x.r.pairs.length).length} sub={due.filter((x) => !x.r.pairs.length).map((x) => x.u.name.split(' ')[0]).join('، ')} />
+      </div>
+    </Card>
+  );
+}
+
+function RecentAuditCard() {
+  const day = localDay(Date.now());
+  const q = useAuditRange(day, day);
+  return (
+    <Card className="mb-6">
+      <div className="flex items-center justify-between border-b border-line p-4">
+        <div className="font-extrabold">آخر العمليات اليوم</div>
+        <Button size="sm" variant="ghost" onClick={() => go('audit')}>سجل العمليات</Button>
+      </div>
+      {q.data.length ? <AuditTable rows={q.data.slice(0, 8)} /> : <Empty>لا عمليات اليوم بعد</Empty>}
+    </Card>
+  );
+}
 
 /** أرصدة الصناديق والمصارف */
 function FinanceCard() {
@@ -160,6 +226,10 @@ export default function Dashboard() {
       />
 
       <Alerts />
+
+      {profile && can.attendance(role) && <MyAttendanceCard me={profile} />}
+      {can.attendanceAdmin(role) && <ManagerAttendanceCard />}
+      {can.audit(role) && <RecentAuditCard />}
 
       <a href="#/guide" className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-line bg-white p-4 hover:border-brand">
         <div>

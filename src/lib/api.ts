@@ -38,12 +38,13 @@ import { ACC, cashAccountFor, cutoffOf, makeEntry, revenueAccountFor, simpleLine
  */
 export const postsDirectly = (_role?: Role) => false;
 import { markDirty } from './session';
+import { logged } from './audit';
 
 const clean = <T extends object>(o: T) =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
 
 /* ---------- الطلاب ---------- */
-export async function saveStudent(s: Partial<Student> & { name: string }, by: string) {
+async function saveStudent_(s: Partial<Student> & { name: string }, by: string) {
   const { id, ...data } = s;
   if (id) {
     await updateDoc(doc(db, 'students', id), clean({ ...data, updatedAt: nowISO() }));
@@ -60,14 +61,14 @@ export async function saveStudent(s: Partial<Student> & { name: string }, by: st
   return ref.id;
 }
 
-export async function deleteStudent(id: string) {
+async function deleteStudent_(id: string) {
   const enr = await getDocs(query(collection(db, 'enrollments'), where('studentId', '==', id)));
   if (!enr.empty) throw new Error('لا يمكن حذف طالب مسجل في دورات. احذفه من الدورات أولا.');
   await deleteDoc(doc(db, 'students', id));
 }
 
 /* ---------- الدورات ---------- */
-export async function saveCourse(c: Omit<Course, 'id' | 'createdAt'> & { id?: string }, previousTrainerId?: string) {
+async function saveCourse_(c: Omit<Course, 'id' | 'createdAt'> & { id?: string }, previousTrainerId?: string) {
   const { id, ...data } = c;
   if (id) {
     await updateDoc(doc(db, 'courses', id), clean({ ...data, updatedAt: nowISO() }));
@@ -87,7 +88,7 @@ export async function saveCourse(c: Omit<Course, 'id' | 'createdAt'> & { id?: st
   return ref.id;
 }
 
-export async function deleteCourse(id: string) {
+async function deleteCourse_(id: string) {
   const [enr, att] = await Promise.all([
     getDocs(query(collection(db, 'enrollments'), where('courseId', '==', id))),
     getDocs(query(collection(db, 'attendance'), where('courseId', '==', id))),
@@ -108,7 +109,7 @@ export async function deleteCourse(id: string) {
 }
 
 /* ---------- التسجيل والحسابات ---------- */
-export async function enrollStudent(
+async function enrollStudent_(
   course: Course,
   student: Student,
   acc: { currency: Currency; price: number; discount: number; discountReason?: string; firstPayment?: Payment },
@@ -152,7 +153,7 @@ export async function enrollStudent(
   }
 }
 
-export async function removeEnrollment(id: string) {
+async function removeEnrollment_(id: string) {
   const acc = await getDoc(doc(db, 'accounts', id));
   const pays = ((acc.data()?.payments || []) as Payment[]).filter((p) => p.entryId);
   if (pays.length) throw new Error('للطالب دفعات مرتبطة بسندات قبض في المالية. تحذف الدفعات أولا (الإدارة أو نائب المدير).');
@@ -164,7 +165,7 @@ export async function removeEnrollment(id: string) {
 }
 
 /** حفظ الرسوم (العملة/السعر/الخصم) دون المساس بالدفعات */
-export async function saveFees(id: string, fees: { currency: Currency; price: number; discount: number; discountReason?: string }, base: Omit<Account, 'id'>) {
+async function saveFees_(id: string, fees: { currency: Currency; price: number; discount: number; discountReason?: string }, base: Omit<Account, 'id'>) {
   await setDoc(doc(db, 'accounts', id), { ...base, ...fees, updatedAt: nowISO() });
   markDirty();
 }
@@ -175,7 +176,7 @@ const newId = () => Math.random().toString(36).slice(2, 10) + Date.now().toStrin
  * تسجيل دفعة طالب. إذا كان ربط المالية مفعلا وتاريخ الدفعة بعد تاريخ الأرشيف،
  * يُنشأ في نفس العملية سند قبض برقم متسلسل (لا يمكن أن يتكرر لأن معرفه ثابت).
  */
-export async function addCoursePayment(
+async function addCoursePayment_(
   accountId: string,
   enrollment: Enrollment,
   course: Pick<Course, 'id' | 'name' | 'mode' | 'revenueAccount'>,
@@ -232,7 +233,7 @@ export async function addCoursePayment(
  * ربط دفعة مسجلة سابقا (قبل تفعيل المالية) بسند قبض. آمن للتكرار:
  * إذا كانت مرتبطة أصلا لا يحدث شيء.
  */
-export async function linkExistingPayment(
+async function linkExistingPayment_(
   accountId: string,
   index: number,
   enrollment: Pick<Enrollment, 'studentName' | 'studentId'>,
@@ -281,7 +282,7 @@ export async function linkExistingPayment(
 }
 
 /** ربط المبلغ المدفوع في بيعة قديمة بسند قبض (آمن للتكرار) */
-export async function linkExistingSale(saleId: string, settings: Settings) {
+async function linkExistingSale_(saleId: string, settings: Settings) {
   return runTransaction(db, async (tx) => {
     const sRef = doc(db, 'sales', saleId);
     const cRef = doc(db, 'counters', 'fin');
@@ -314,7 +315,7 @@ export async function linkExistingSale(saleId: string, settings: Settings) {
 }
 
 /** حذف دفعة (الإدارة ونائب المدير) مع سند القبض المرتبط بها */
-export async function removeCoursePayment(accountId: string, index: number) {
+async function removeCoursePayment_(accountId: string, index: number) {
   await runTransaction(db, async (tx) => {
     const accRef = doc(db, 'accounts', accountId);
     const accSnap = await tx.get(accRef);
@@ -331,7 +332,7 @@ export async function removeCoursePayment(accountId: string, index: number) {
 }
 
 /* ---------- الحضور ---------- */
-export async function setMarks(
+async function setMarks_(
   course: Course,
   day: number,
   date: string,
@@ -355,15 +356,15 @@ export async function setMarks(
 }
 
 /* ---------- المنتجات والمبيعات ---------- */
-export async function saveProduct(p: Omit<Product, 'id' | 'createdAt'> & { id?: string }) {
+async function saveProduct_(p: Omit<Product, 'id' | 'createdAt'> & { id?: string }) {
   const { id, ...data } = p;
   if (id) return updateDoc(doc(db, 'products', id), clean({ ...data, updatedAt: nowISO() }));
   await addDoc(collection(db, 'products'), clean({ ...data, createdAt: nowISO() }));
 }
 
-export const deleteProduct = (id: string) => deleteDoc(doc(db, 'products', id));
+const deleteProduct_ = (id: string) => deleteDoc(doc(db, 'products', id));
 
-export async function addSale(s: Omit<Sale, 'id' | 'createdAt' | 'receipts'>, settings: Settings, role?: Role) {
+async function addSale_(s: Omit<Sale, 'id' | 'createdAt' | 'receipts'>, settings: Settings, role?: Role) {
   const ref = doc(collection(db, 'sales'));
   const b = writeBatch(db);
   b.set(ref, { ...s, paid: 0, receipts: [], createdAt: nowISO() });
@@ -374,7 +375,7 @@ export async function addSale(s: Omit<Sale, 'id' | 'createdAt' | 'receipts'>, se
 }
 
 /** تسجيل مبلغ مقبوض من بيعة (عند البيع أو التسديد لاحقا) مع سند قبض */
-export async function addSaleReceipt(saleId: string, amount: number, method: string, date: string, by: string, settings: Settings, role?: Role) {
+async function addSaleReceipt_(saleId: string, amount: number, method: string, date: string, by: string, settings: Settings, role?: Role) {
   const linked = !!settings.financeEnabled && date > cutoffOf(settings);
   await runTransaction(db, async (tx) => {
     const sRef = doc(db, 'sales', saleId);
@@ -414,7 +415,7 @@ export async function addSaleReceipt(saleId: string, amount: number, method: str
   markDirty();
 }
 
-export async function deleteSale(s: Sale) {
+async function deleteSale_(s: Sale) {
   const b = writeBatch(db);
   for (const r of s.receipts || []) {
     if (r.entryId && (await getDoc(doc(db, 'fin_entries', r.entryId))).exists()) b.delete(doc(db, 'fin_entries', r.entryId));
@@ -426,7 +427,7 @@ export async function deleteSale(s: Sale) {
 }
 
 /* ---------- المستخدمون ---------- */
-export async function createStaffUser(u: { name: string; username: string; password: string; role: Role; phone?: string }) {
+async function createStaffUser_(u: { name: string; username: string; password: string; role: Role; phone?: string }) {
   const sec = getAuth(secondaryApp());
   const cred = await createUserWithEmailAndPassword(sec, usernameToEmail(u.username), u.password);
   await signOut(sec);
@@ -441,7 +442,7 @@ export async function createStaffUser(u: { name: string; username: string; passw
   await setDoc(doc(db, 'users', cred.user.uid), profile);
 }
 
-export const updateUser = (id: string, data: Partial<UserProfile>) =>
+const updateUser_ = (id: string, data: Partial<UserProfile>) =>
   updateDoc(doc(db, 'users', id), clean({ ...data, updatedAt: nowISO() }));
 
 /* ---------- الإعدادات ---------- */
@@ -454,7 +455,29 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultCurrency: 'SAR',
 };
 
-export const saveSettings = async (s: Settings) => {
+const saveSettings_ = async (s: Settings) => {
   await setDoc(doc(db, 'settings', 'main'), JSON.parse(JSON.stringify(s)));
   markDirty();
 };
+
+/* ---------- تسجيل العمليات في سجل العمليات ---------- */
+export const saveStudent = logged('students', 'حفظ بيانات طالب', saveStudent_);
+export const deleteStudent = logged('students', 'حذف طالب', deleteStudent_);
+export const saveCourse = logged('courses', 'حفظ دورة', saveCourse_);
+export const deleteCourse = logged('courses', 'حذف دورة', deleteCourse_);
+export const enrollStudent = logged('students', 'تسجيل طالب في دورة', enrollStudent_);
+export const removeEnrollment = logged('students', 'إلغاء تسجيل طالب', removeEnrollment_);
+export const saveFees = logged('students', 'تعديل رسوم/عملة حساب طالب', saveFees_);
+export const addCoursePayment = logged('students', 'إضافة دفعة طالب', addCoursePayment_);
+export const linkExistingPayment = logged('students', 'ربط دفعة موجودة', linkExistingPayment_);
+export const linkExistingSale = logged('students', 'ربط بيع موجود', linkExistingSale_);
+export const removeCoursePayment = logged('students', 'حذف دفعة طالب', removeCoursePayment_);
+export const setMarks = logged('students', 'رصد درجات', setMarks_);
+export const saveProduct = logged('finance', 'حفظ منتج', saveProduct_);
+export const deleteProduct = logged('finance', 'حذف منتج', deleteProduct_);
+export const addSale = logged('finance', 'إضافة بيع', addSale_);
+export const addSaleReceipt = logged('finance', 'سند قبض لبيع', addSaleReceipt_);
+export const deleteSale = logged('finance', 'حذف بيع', deleteSale_);
+export const createStaffUser = logged('users', 'إنشاء مستخدم', createStaffUser_);
+export const updateUser = logged('users', 'تعديل مستخدم', updateUser_);
+export const saveSettings = logged('settings', 'تعديل الإعدادات', saveSettings_);

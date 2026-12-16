@@ -5,12 +5,14 @@ import { ROLES, ROLE_DESCRIPTIONS, ROLE_LABELS } from '../lib/roles';
 import { createStaffUser, updateUser } from '../lib/api';
 import { validUsername } from '../lib/firebase';
 import type { Role, UserProfile } from '../lib/types';
+import { ScheduleModal } from './Attendance';
 import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Select, Table, Td, errorText, toast } from '../ui';
 
 export default function Users() {
   const { profile } = useAuth();
   const users = useUsers();
   const [form, setForm] = useState<UserProfile | 'new' | null>(null);
+  const [sched, setSched] = useState<UserProfile | null>(null);
   const list = [...users.data].sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role) || a.name.localeCompare(b.name, 'ar'));
 
   return (
@@ -24,14 +26,16 @@ export default function Users() {
         {list.length === 0 ? (
           <Empty>جار التحميل…</Empty>
         ) : (
-          <Table head={['الاسم', 'اسم المستخدم', 'الصلاحية', 'الحالة', '']}>
+          <Table head={['الاسم', 'اسم المستخدم', 'الصلاحية', 'الحالة', 'الدوام', '']}>
             {list.map((u) => (
               <tr key={u.id}>
                 <Td className="font-bold">{u.name}{u.id === profile?.id && <span className="text-xs font-normal text-muted"> (أنت)</span>}</Td>
                 <Td className="ltr">{u.username}</Td>
                 <Td>{ROLE_LABELS[u.role]}</Td>
                 <Td>{u.active ? <Badge tone="green">فعال</Badge> : <Badge tone="red">موقوف</Badge>}</Td>
-                <Td className="text-left">
+                <Td className="text-xs">{u.schedule?.enabled ? `${u.schedule.start} – ${u.schedule.end}` : '—'}</Td>
+                <Td className="whitespace-nowrap text-left">
+                  {u.role !== 'ai_agent' && <Button size="sm" variant="ghost" onClick={() => setSched(u)}>الدوام والبصمة</Button>}
                   <Button size="sm" variant="ghost" onClick={() => setForm(u)}>تعديل</Button>
                 </Td>
               </tr>
@@ -51,6 +55,7 @@ export default function Users() {
           ))}
         </div>
       </Card>
+      {sched && <ScheduleModal user={sched} onClose={() => setSched(null)} />}
       {form && <UserForm user={form === 'new' ? null : form} self={profile?.id} onClose={() => setForm(null)} />}
     </>
   );

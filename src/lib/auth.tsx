@@ -6,13 +6,14 @@ import type { UserProfile } from './types';
 import { resetStore } from './store';
 import { clearDirty } from './session';
 import { broadcastLogout, clearLocalDrafts, expired } from './idle';
+import { audit, setAuditActor } from './audit';
 
 interface AuthState {
   user: User | null;
   profile: UserProfile | null;
   loading: boolean;
   problem?: string;
-  logout: () => Promise<void>;
+  logout: (reason?: 'manual' | 'idle' | 'remote') => Promise<void>;
 }
 
 const Ctx = createContext<AuthState>({ user: null, profile: null, loading: true, logout: async () => {} });
@@ -57,7 +58,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             if (!p.active) {
               setProfile(null);
               setProblem('تم إيقاف هذا الحساب. تواصل مع الإدارة.');
-            } else setProfile(p);
+            } else {
+              setProfile(p);
+              setAuditActor({ name: p.name, role: p.role });
+              // تسجيل الدخول يُسجل مرة واحدة بعد إدخال كلمة المرور (لا عند إعادة التحميل)
+              try {
+                if (sessionStorage.getItem('intai:justLoggedIn')) {
+                  sessionStorage.removeItem('intai:justLoggedIn');
+                  audit('auth', 'تسجيل دخول');
+                }
+              } catch {
+                /* تخزين ممنوع */
+              }
+            }
           }
           setLoading(false);
         },
@@ -74,7 +87,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const logout = async () => {
+  const logout = async (reason: 'manual' | 'idle' | 'remote' = 'manual') => {
+    await audit('auth', reason === 'idle' ? 'خروج آلي لعدم النشاط' : reason === 'remote' ? 'خروج من تبويب آخر' : 'تسجيل خروج');
+    setAuditActor(null);
     resetStore();
     clearDirty();
     broadcastLogout();

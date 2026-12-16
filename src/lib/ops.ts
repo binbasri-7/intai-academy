@@ -15,6 +15,7 @@ import type {
 import { CURRENCY_LABEL, nowISO, num } from './format';
 import { ACC, cashAccountFor, cutoffOf, makeEntry, simpleLines } from './finance';
 import { markDirty } from './session';
+import { logged } from './audit';
 
 /* ======================= الإشعارات ======================= */
 
@@ -97,7 +98,7 @@ export const setMute = (uid: string, mute: NotifyTopic[]) => updateDoc(doc(db, '
 
 type Me = { id: string; name: string; role?: Role };
 
-export async function createTask(me: Me, t: { title: string; details?: string; assignee: UserProfile; dueDate?: string }) {
+async function createTask_(me: Me, t: { title: string; details?: string; assignee: UserProfile; dueDate?: string }) {
   const ref = await addDoc(collection(db, 'tasks'), {
     title: t.title,
     details: t.details || '',
@@ -114,7 +115,7 @@ export async function createTask(me: Me, t: { title: string; details?: string; a
   return ref.id;
 }
 
-export async function submitTask(me: Me, task: Task, note: string) {
+async function submitTask_(me: Me, task: Task, note: string) {
   await updateDoc(doc(db, 'tasks', task.id), {
     status: 'submitted',
     doneNote: note,
@@ -124,7 +125,7 @@ export async function submitTask(me: Me, task: Task, note: string) {
   await notify(me, 'tasks', `أنجز ${me.name} مهمة: بانتظار مراجعتك`, task.title, { users: [task.createdBy], roles: [] });
 }
 
-export async function reviewTask(me: Me, task: Task, accept: boolean, note: string) {
+async function reviewTask_(me: Me, task: Task, accept: boolean, note: string) {
   await updateDoc(doc(db, 'tasks', task.id), {
     status: accept ? 'done' : 'returned',
     reviewNote: note,
@@ -137,14 +138,14 @@ export async function reviewTask(me: Me, task: Task, accept: boolean, note: stri
   });
 }
 
-export const deleteTask = (id: string) => deleteDoc(doc(db, 'tasks', id));
+const deleteTask_ = (id: string) => deleteDoc(doc(db, 'tasks', id));
 
 /* ======================= الديون ======================= */
 
 export const debtRemaining = (d: Pick<Debt, 'amount' | 'payments'>) =>
   Math.round((d.amount - (d.payments || []).reduce((s, p) => s + (Number(p.amount) || 0), 0)) * 100) / 100;
 
-export async function createDebt(
+async function createDebt_(
   me: Me,
   d: Omit<Debt, 'id' | 'status' | 'payments' | 'createdBy' | 'createdAt' | 'disbursedEntryId'>,
   disburse: { now: boolean; cashAccount?: string; request?: boolean }
@@ -171,7 +172,7 @@ export async function createDebt(
 }
 
 /** صرف مبلغ السلفة/الطلب: سند صرف من الصندوق إلى حساب الدين */
-export async function disburseDebt(me: Me, d: Debt, cashAccount: string, date: string) {
+async function disburseDebt_(me: Me, d: Debt, cashAccount: string, date: string) {
   const entryId = `debt_${d.id}_out`;
   const b = writeBatch(db);
   b.set(
@@ -196,7 +197,7 @@ export async function disburseDebt(me: Me, d: Debt, cashAccount: string, date: s
 }
 
 /** تسجيل سداد دين: لنا = سند قبض، علينا = سند صرف */
-export async function payDebt(me: Me, d: Debt, p: Omit<DebtPayment, 'entryId' | 'by'>) {
+async function payDebt_(me: Me, d: Debt, p: Omit<DebtPayment, 'entryId' | 'by'>) {
   const n = (d.payments || []).length + 1;
   const entryId = `debt_${d.id}_${n}`;
   const payment: DebtPayment = { ...p, by: me.name, entryId, pending: true };
@@ -231,11 +232,11 @@ export async function payDebt(me: Me, d: Debt, p: Omit<DebtPayment, 'entryId' | 
   });
 }
 
-export const deleteDebt = (id: string) => deleteDoc(doc(db, 'debts', id));
+const deleteDebt_ = (id: string) => deleteDoc(doc(db, 'debts', id));
 
 /* ======================= العملاء والطلبات ======================= */
 
-export async function saveCustomer(me: Me, c: Partial<Customer> & { name: string }) {
+async function saveCustomer_(me: Me, c: Partial<Customer> & { name: string }) {
   const { id, ...data } = c;
   if (id) await updateDoc(doc(db, 'customers', id), { ...JSON.parse(JSON.stringify(data)), updatedAt: nowISO() });
   else {
@@ -259,7 +260,7 @@ export const DEFAULT_SERVICES = [
 
 export const servicesOf = (s: Settings) => (s.services?.length ? s.services : DEFAULT_SERVICES);
 
-export async function addOrder(
+async function addOrder_(
   me: Me,
   customer: Customer,
   o: { service: string; date: string; currency: FinCurrency; total: number; paid: number; method: string; notes?: string; courseId?: string; revenueAccount?: string },
@@ -290,7 +291,7 @@ export async function addOrder(
 }
 
 /** مبلغ مقبوض لطلب خدمة + سند قبض في المالية */
-export async function addOrderReceipt(me: Me, orderId: string, amount: number, method: string, date: string, settings: Settings) {
+async function addOrderReceipt_(me: Me, orderId: string, amount: number, method: string, date: string, settings: Settings) {
   const linked = !!settings.financeEnabled && date > cutoffOf(settings);
   let order: Order | null = null;
   await runTransaction(db, async (tx) => {
@@ -333,7 +334,7 @@ export async function addOrderReceipt(me: Me, orderId: string, amount: number, m
   await notify(me, 'payments', `قبض ${num(amount)} ${CURRENCY_LABEL[o.currency]}`, `${o.customerName} - ${o.service}`, { link: 'customers' });
 }
 
-export async function deleteOrder(o: Order) {
+async function deleteOrder_(o: Order) {
   const b = writeBatch(db);
   for (const r of o.receipts) {
     if (r.entryId) {
@@ -345,3 +346,17 @@ export async function deleteOrder(o: Order) {
   await b.commit();
   markDirty();
 }
+
+/* ---------- تسجيل العمليات في سجل العمليات ---------- */
+export const createTask = logged('tasks', 'إنشاء مهمة', createTask_);
+export const submitTask = logged('tasks', 'تسليم مهمة', submitTask_);
+export const reviewTask = logged('tasks', 'مراجعة مهمة', reviewTask_);
+export const deleteTask = logged('tasks', 'حذف مهمة', deleteTask_);
+export const createDebt = logged('finance', 'إنشاء دين/سلفة', createDebt_);
+export const disburseDebt = logged('finance', 'صرف دين/سلفة', disburseDebt_);
+export const payDebt = logged('finance', 'سداد دين', payDebt_);
+export const deleteDebt = logged('finance', 'حذف دين', deleteDebt_);
+export const saveCustomer = logged('customers', 'حفظ عميل', saveCustomer_);
+export const addOrder = logged('customers', 'إضافة طلب عميل', addOrder_);
+export const addOrderReceipt = logged('customers', 'سند قبض لطلب', addOrderReceipt_);
+export const deleteOrder = logged('customers', 'حذف طلب', deleteOrder_);

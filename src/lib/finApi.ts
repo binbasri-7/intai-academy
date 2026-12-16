@@ -27,7 +27,7 @@ export function actor(profile: { name: string; role: Role }) {
 }
 
 /** إنشاء سند/قيد جديد برقم متسلسل حسب نوعه */
-export async function createEntry(d: EntryDraft, profile: { name: string; role: Role }): Promise<string> {
+async function createEntry_(d: EntryDraft, profile: { name: string; role: Role }): Promise<string> {
   const { by, agent } = actor(profile);
   const id = d.id || doc(collection(db, 'fin_entries')).id;
   await runTransaction(db, async (tx) => {
@@ -49,7 +49,7 @@ export async function createEntry(d: EntryDraft, profile: { name: string; role: 
   return id;
 }
 
-export async function updateEntry(e: FinEntry, d: EntryDraft, profile: { name: string; role: Role }) {
+async function updateEntry_(e: FinEntry, d: EntryDraft, profile: { name: string; role: Role }) {
   const { by, agent } = actor(profile);
   const data = makeEntry({ ...d, number: e.number, by: e.by, createdAt: e.createdAt, status: agent ? 'draft' : d.status, source: e.source });
   await setDoc(doc(db, 'fin_entries', e.id), { ...data, updatedAt: nowISO(), ...(agent ? {} : { editedBy: by }) });
@@ -71,7 +71,7 @@ function sourceRef(links: FinEntry['links']) {
  * إن لم يكن له رقم، ويمكن تحديد الصندوق. يُحدَّث نفس المرجع (لا يُنشأ سند جديد) ويُزال وسم "معلق"
  * من الدفعة/البيعة/الطلب/الدين الأصلي.
  */
-export async function approveEntry(id: string, by: string, opts?: { cashAccount?: string }) {
+async function approveEntry_(id: string, by: string, opts?: { cashAccount?: string }) {
   await runTransaction(db, async (tx) => {
     const eRef = doc(db, 'fin_entries', id);
     const cRef = doc(db, 'counters', 'fin');
@@ -112,7 +112,7 @@ export async function approveEntry(id: string, by: string, opts?: { cashAccount?
  * رفض قيد معلق بسبب إلزامي: لا يُحذف الأصل، ويُوسم المصدر التشغيلي "مرفوض" مع السبب
  * ليظهر للإدارة والمالك للمعالجة (تصحيح ثم إعادة فتح، أو حذف من الإدارة).
  */
-export async function rejectEntry(id: string, by: string, reason: string) {
+async function rejectEntry_(id: string, by: string, reason: string) {
   if (!reason.trim()) throw new Error('سبب الرفض إلزامي');
   await runTransaction(db, async (tx) => {
     const eRef = doc(db, 'fin_entries', id);
@@ -132,7 +132,7 @@ export async function rejectEntry(id: string, by: string, reason: string) {
 }
 
 /** إعادة قيد مرفوض إلى المعلق بعد معالجته */
-export async function reopenEntry(id: string, by: string) {
+async function reopenEntry_(id: string, by: string) {
   await runTransaction(db, async (tx) => {
     const eRef = doc(db, 'fin_entries', id);
     const e = await tx.get(eRef);
@@ -149,13 +149,13 @@ export async function reopenEntry(id: string, by: string) {
   markDirty();
 }
 
-export async function deleteEntry(id: string) {
+async function deleteEntry_(id: string) {
   await deleteDoc(doc(db, 'fin_entries', id));
   markDirty();
 }
 
 /* ---------- دليل الحسابات ---------- */
-export async function saveFinAccount(a: Omit<FinAccount, 'id'>) {
+async function saveFinAccount_(a: Omit<FinAccount, 'id'>) {
   await setDoc(doc(db, 'fin_accounts', a.number), { ...a });
   markDirty();
 }
@@ -192,7 +192,7 @@ export async function ensureCounters(init: { receipt: number; payment: number; j
  * إقفال شهر: يحسب أرصدة الإقفال التراكمية = إقفال الشهر السابق + قيود هذا الشهر المعتمدة.
  * يشترط أن يكون الشهر السابق مقفلا، أو ألا توجد قيود قبله.
  */
-export async function lockMonth(m: string, by: string) {
+async function lockMonth_(m: string, by: string) {
   const prev = prevMonth(m);
   const prevSnap = await getDoc(doc(db, 'fin_months', prev));
   let base: Balances = {};
@@ -211,7 +211,7 @@ export async function lockMonth(m: string, by: string) {
 }
 
 /** فتح شهر يفتح معه كل الأشهر التي بعده (لأن أرصدتها مبنية عليه) */
-export async function unlockMonth(m: string, lockedMonths: string[]) {
+async function unlockMonth_(m: string, lockedMonths: string[]) {
   const b = writeBatch(db);
   lockedMonths.filter((x) => x >= m).forEach((x) => b.update(doc(db, 'fin_months', x), { locked: false }));
   await b.commit();
@@ -221,7 +221,7 @@ export async function unlockMonth(m: string, lockedMonths: string[]) {
 /* ---------- كتابة جماعية (الترحيل والاستيراد) ---------- */
 
 /** يكتب القيود الناقصة فقط (المعرفات الموجودة تُتجاهل) — آمن للتكرار */
-export async function writeEntries(
+async function writeEntries_(
   items: { id: string; data: Omit<FinEntry, 'id'> }[],
   existingIds: Set<string>,
   onProgress?: (done: number, total: number) => void
@@ -262,8 +262,9 @@ export async function reserveNumbers(need: { receipt: number; payment: number; j
 
 /* ---------- دليل العملات ---------- */
 import type { CurrencyDef } from './currency';
+import { logged } from './audit';
 
-export async function saveCurrency(c: CurrencyDef) {
+async function saveCurrency_(c: CurrencyDef) {
   const { id, ...data } = c;
   await setDoc(doc(db, 'currencies', id || c.code), JSON.parse(JSON.stringify({ ...data, updatedAt: nowISO() })));
   markDirty();
@@ -274,3 +275,16 @@ export async function seedCurrencies(list: CurrencyDef[]) {
   list.forEach(({ id, ...c }) => b.set(doc(db, 'currencies', id), c));
   await b.commit();
 }
+
+/* ---------- تسجيل العمليات في سجل العمليات ---------- */
+export const createEntry = logged('finance', 'إنشاء قيد', createEntry_);
+export const updateEntry = logged('finance', 'تعديل قيد', updateEntry_);
+export const approveEntry = logged('finance', 'اعتماد قيد', approveEntry_);
+export const rejectEntry = logged('finance', 'رفض قيد', rejectEntry_);
+export const reopenEntry = logged('finance', 'إعادة فتح قيد', reopenEntry_);
+export const deleteEntry = logged('finance', 'حذف قيد', deleteEntry_);
+export const saveFinAccount = logged('finance', 'حفظ حساب في الدليل', saveFinAccount_);
+export const lockMonth = logged('finance', 'إقفال شهر', lockMonth_);
+export const unlockMonth = logged('finance', 'فتح شهر مقفل', unlockMonth_);
+export const writeEntries = logged('finance', 'كتابة قيود دفعة واحدة', writeEntries_);
+export const saveCurrency = logged('finance', 'حفظ عملة', saveCurrency_);

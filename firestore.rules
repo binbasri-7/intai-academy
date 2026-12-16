@@ -58,6 +58,55 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // سجل العمليات: إضافة فقط بوقت الخادم وباسم صاحب الجلسة، لا تعديل ولا حذف، تقرؤه الإدارة
+    match /audit_log/{id} {
+      allow read: if isManager();
+      allow create: if active()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.at == request.time
+        && request.resource.data.area is string
+        && request.resource.data.action is string
+        && request.resource.data.action.size() <= 200;
+      allow update, delete: if false;
+    }
+
+    // ===== البصمة والحضور =====
+    // البصمة: صاحب الحساب فقط وبوقت الخادم؛ اليدوية للإدارة بسبب؛ لا حذف، والإلغاء بعلامة وسبب
+    match /att_punches/{id} {
+      allow read: if isManager() || (active() && resource.data.uid == request.auth.uid);
+      allow create: if active() && request.resource.data.type in ['in', 'out'] && (
+        (request.resource.data.uid == request.auth.uid
+          && request.resource.data.at == request.time
+          && request.resource.data.method in ['webauthn', 'device'])
+        || (isManager() && request.resource.data.method == 'manual'
+          && request.resource.data.at is timestamp
+          && request.resource.data.reason is string && request.resource.data.reason.size() > 0));
+      allow update: if isManager() && onlyChanges(['voided', 'voidReason', 'voidBy'])
+        && request.resource.data.voided == true && request.resource.data.voidReason.size() > 0;
+      allow delete: if false;
+    }
+    // أجهزة البصمة المسجلة لكل شخص
+    match /att_devices/{id} {
+      allow read: if isManager() || (active() && resource.data.uid == request.auth.uid);
+      allow create: if active() && request.resource.data.uid == request.auth.uid;
+      allow update: if false;
+      allow delete: if isManager() || (active() && resource.data.uid == request.auth.uid);
+    }
+    // طلبات تصحيح البصمة: ينشئها الشخص معلقة، وتقرر فيها الإدارة
+    match /att_requests/{id} {
+      allow read: if isManager() || (active() && resource.data.uid == request.auth.uid);
+      allow create: if active() && request.resource.data.uid == request.auth.uid && request.resource.data.status == 'pending';
+      allow update: if isManager() && resource.data.status == 'pending'
+        && request.resource.data.status in ['approved', 'rejected']
+        && onlyChanges(['status', 'decidedBy', 'decidedAt', 'note']);
+      allow delete: if active() && resource.data.uid == request.auth.uid && resource.data.status == 'pending';
+    }
+    // العطل الرسمية والإجازات
+    match /att_days/{id} {
+      allow read: if active();
+      allow write: if isManager();
+    }
+
     match /users/{uid} {
       allow read: if active() || (signedIn() && request.auth.uid == uid);
       allow create: if isAdmin()
@@ -67,6 +116,7 @@ service cloud.firestore {
             && request.resource.data.role == 'admin'
             && request.resource.data.active == true);
       allow update: if isAdmin()
+        || (isManager() && onlyChanges(['schedule', 'updatedAt']))
         || (active() && request.auth.uid == uid && onlyChanges(['name', 'phone', 'mute', 'updatedAt']));
       allow delete: if isAdmin() && uid != request.auth.uid;
     }

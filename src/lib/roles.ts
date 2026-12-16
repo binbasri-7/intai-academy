@@ -63,6 +63,12 @@ export const can = {
   buffetRead: (r?: Role) => is(r, ['admin', 'deputy', 'secretary', 'registrar', 'accountant']),
   /** رؤية الصناديق والأرصدة المالية */
   boxes: (r?: Role) => is(r, ['admin', 'deputy', 'accountant']),
+  /** سجل العمليات */
+  audit: (r?: Role) => is(r, ['admin', 'deputy']),
+  /** البصمة: كل موظف يبصم لنفسه (عدا حساب الوكيل) */
+  attendance: (r?: Role) => !!r && r !== 'ai_agent',
+  /** متابعة حضور الجميع والتقارير والتصحيح والدوام */
+  attendanceAdmin: (r?: Role) => is(r, ['admin', 'deputy']),
 };
 
 export const ROLE_DESCRIPTIONS: Record<Role, string> = {

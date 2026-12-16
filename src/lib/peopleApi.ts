@@ -10,6 +10,7 @@ import type { Customer, Student } from './types';
 import { nowISO } from './format';
 import { nameKey, phoneKey } from './people';
 import { markDirty } from './session';
+import { logged } from './audit';
 
 export type PersonInput = Partial<Customer> & { name: string; city?: string };
 
@@ -30,7 +31,7 @@ async function nextCustomerNo(tx: any): Promise<number> {
 }
 
 /** إنشاء عميل جديد (فرد أو جهة) برقم متسلسل */
-export async function createCustomer(by: string, p: PersonInput, fixedId?: string): Promise<Customer> {
+async function createCustomer_(by: string, p: PersonInput, fixedId?: string): Promise<Customer> {
   const ref = fixedId ? doc(db, 'customers', fixedId) : doc(collection(db, 'customers'));
   const out = await runTransaction(db, async (tx) => {
     const ex = await tx.get(ref);
@@ -104,7 +105,7 @@ export async function linkedStudentIds(customerId: string, known: string[] = [])
  * (الاسم والجوال المعروضان في القوائم) والطلبات والمبيعات المرتبطة بمعرف العميل.
  * قبل التغيير يُثبَّت الاسم القديم في السندات التي لا تحمل اسم الدافع (حتى لا تتغير نسخة السند التاريخية).
  */
-export async function updatePerson(customerId: string, patch: PersonInput) {
+async function updatePerson_(customerId: string, patch: PersonInput) {
   const cRef = doc(db, 'customers', customerId);
   const before = await getDoc(cRef);
   if (!before.exists()) throw new Error('العميل غير موجود');
@@ -162,7 +163,7 @@ export async function updatePerson(customerId: string, patch: PersonInput) {
 }
 
 /** حفظ من نموذج الطالب: إن كان مرتبطا بعميل يُعدل العميل (المصدر الوحيد) */
-export async function saveStudentPerson(s: Partial<Student> & { name: string }, by: string): Promise<Student> {
+async function saveStudentPerson_(s: Partial<Student> & { name: string }, by: string): Promise<Student> {
   if (s.id && s.customerId) {
     await updatePerson(s.customerId, s as PersonInput);
     return { ...(s as Student) };
@@ -176,3 +177,8 @@ export async function saveStudentPerson(s: Partial<Student> & { name: string }, 
   const c = await createCustomer(by, { ...(s as PersonInput), type: 'فرد' });
   return ensureStudentFor(c, by);
 }
+
+/* ---------- تسجيل العمليات في سجل العمليات ---------- */
+export const createCustomer = logged('customers', 'إنشاء عميل', createCustomer_);
+export const updatePerson = logged('customers', 'تعديل بيانات شخص', updatePerson_);
+export const saveStudentPerson = logged('customers', 'حفظ طالب/عميل', saveStudentPerson_);

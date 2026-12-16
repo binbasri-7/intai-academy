@@ -5,6 +5,7 @@ import { nowISO } from './format';
 import { nameKey, phoneKey } from './people';
 import { mergeFields, newCustomerId, type Decision, type PlanRow } from './customerMigration';
 import { markDirty } from './session';
+import { logged } from './audit';
 
 export interface MigrationLog {
   id: string;
@@ -23,7 +24,7 @@ export interface MigrationLog {
  * تنفيذ الترحيل على دفعات (400 عملية لكل دفعة) مع سجل migrations/{runId} للتراجع.
  * قابل للاستئناف: كل دفعة تُكتب مع تحديث السجل، والمعرفات ثابتة.
  */
-export async function applyCustomerPlan(rows: PlanRow[], decisions: Record<string, Decision>, by: string, onProgress?: (t: string) => void) {
+async function applyCustomerPlan_(rows: PlanRow[], decisions: Record<string, Decision>, by: string, onProgress?: (t: string) => void) {
   const runId = `customers_${Date.now()}`;
   const logRef = doc(db, 'migrations', runId);
   const log: Omit<MigrationLog, 'id'> = { kind: 'customers', by, at: nowISO(), status: 'running', created: [], linked: [], students: [], enrollments: [], counts: { new: 0, link: 0, skip: 0 } };
@@ -147,7 +148,7 @@ export async function applyCustomerPlan(rows: PlanRow[], decisions: Record<strin
 }
 
 /** التراجع عن تشغيل ترحيل: يحذف العملاء المنشئين ويزيل الربط ويعيد الحقول السابقة */
-export async function rollbackCustomerRun(runId: string) {
+async function rollbackCustomerRun_(runId: string) {
   const logRef = doc(db, 'migrations', runId);
   const s = await getDoc(logRef);
   if (!s.exists()) throw new Error('سجل الترحيل غير موجود');
@@ -181,3 +182,7 @@ export async function listCustomerRuns(): Promise<MigrationLog[]> {
 }
 
 export type { Student };
+
+/* ---------- تسجيل العمليات في سجل العمليات ---------- */
+export const applyCustomerPlan = logged('migration', 'تطبيق ترحيل العملاء', applyCustomerPlan_);
+export const rollbackCustomerRun = logged('migration', 'التراجع عن ترحيل العملاء', rollbackCustomerRun_);

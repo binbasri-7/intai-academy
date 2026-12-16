@@ -43,6 +43,8 @@ export default function Login() {
         await b.commit();
       } else {
         touch();
+        try { sessionStorage.setItem('intai:justLoggedIn', '1'); } catch { /* */ }
+        try { sessionStorage.setItem('intai:openAttendance', '1'); } catch { /* */ }
         await signInWithEmailAndPassword(auth, usernameToEmail(username), password);
       }
     } catch (err) {

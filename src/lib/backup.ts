@@ -2,6 +2,7 @@ import { collection, getDocs } from 'firebase/firestore';
 import { db } from './firebase';
 import { clearDirty } from './session';
 import { today } from './format';
+import { logged } from './audit';
 
 /** كل مجموعات قاعدة البيانات */
 export const COLLECTIONS: { name: string; label: string }[] = [
@@ -43,6 +44,11 @@ export const COLLECTIONS: { name: string; label: string }[] = [
   { name: 'buf_counts', label: 'جرد البوفيه' },
   { name: 'buf_moves', label: 'صندوق البوفيه' },
   { name: 'buf_state', label: 'حالة البوفيه' },
+  { name: 'audit_log', label: 'سجل العمليات' },
+  { name: 'att_punches', label: 'البصمات' },
+  { name: 'att_requests', label: 'طلبات تصحيح البصمة' },
+  { name: 'att_days', label: 'العطل والإجازات' },
+  { name: 'att_devices', label: 'أجهزة البصمة' },
 ];
 
 function download(blob: Blob, name: string) {
@@ -61,7 +67,7 @@ function download(blob: Blob, name: string) {
  * تنزيل نسخة احتياطية كاملة لكل ما يملك المستخدم صلاحية قراءته:
  * ملف JSON (للاستعادة البرمجية) وملف Excel (للقراءة).
  */
-export async function downloadBackup(by: string, onProgress?: (t: string) => void) {
+async function downloadBackup_(by: string, onProgress?: (t: string) => void) {
   const data: Record<string, any[]> = {};
   const skipped: string[] = [];
   for (const c of COLLECTIONS) {
@@ -112,3 +118,6 @@ export async function downloadBackup(by: string, onProgress?: (t: string) => voi
   clearDirty();
   return { skipped, counts: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, v.length])) };
 }
+
+/* ---------- تسجيل العمليات في سجل العمليات ---------- */
+export const downloadBackup = logged('settings', 'تنزيل نسخة احتياطية', downloadBackup_);

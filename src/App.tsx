@@ -20,6 +20,11 @@ import Customers from './views/Customers';
 import Incubator from './views/incubator/Incubator';
 import Buffet from './views/buffet/Buffet';
 import Guide from './views/Guide';
+import Attendance from './views/Attendance';
+import AuditLog from './views/AuditLog';
+import { shiftFor, localDay } from './lib/attendance';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from './lib/firebase';
 import IdleGuard from './views/IdleGuard';
 import { Bell, NotificationWatcher } from './views/Notifications';
 import { downloadBackup } from './lib/backup';
@@ -35,6 +40,7 @@ interface NavItem {
 
 const NAV: NavItem[] = [
   { key: '', label: 'الرئيسية', show: () => true },
+  { key: 'attendance', label: 'البصمة والحضور', show: (r) => can.attendance(r) },
   { key: 'students', label: 'الطلاب', show: (r) => can.staff(r) || r === 'accountant' },
   { key: 'courses', label: 'الدورات', show: (r) => r !== 'ai_agent' },
   { key: 'customers', label: 'العملاء', show: (r) => can.staff(r) || r === 'accountant' },
@@ -43,6 +49,7 @@ const NAV: NavItem[] = [
   { key: 'buffet', label: 'البوفيه', show: (r) => can.buffetRead(r) },
   { key: 'finance', label: 'المالية', show: (r) => can.accounting(r) },
   { key: 'currencies', label: 'دليل العملات', show: (r) => can.accounting(r) },
+  { key: 'audit', label: 'سجل العمليات', show: (r) => can.audit(r) },
   { key: 'users', label: 'المستخدمون', show: (r) => can.manageUsers(r) },
   { key: 'settings', label: 'الإعدادات', show: (r) => can.settings(r) },
   { key: 'guide', label: 'دليل الاستخدام', show: () => true },
@@ -67,13 +74,28 @@ export default function App() {
   const [askBackup, setAskBackup] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
   const dirty = useSyncExternalStore(onDirtyChange, isDirty);
+  // بعد تسجيل الدخول: من عليه دوام اليوم يُفتح له البصمة مباشرة
+  useEffect(() => {
+    if (!profile || !can.attendance(profile.role)) return;
+    let flag = false;
+    try {
+      flag = sessionStorage.getItem('intai:openAttendance') === '1';
+      if (flag) sessionStorage.removeItem('intai:openAttendance');
+    } catch {
+      /* */
+    }
+    if (!flag || !shiftFor(profile.schedule, localDay(Date.now()))) return;
+    getDoc(doc(db, 'settings', 'main'))
+      .then((d) => d.data()?.attendance?.openAfterLogin !== false && go('attendance'))
+      .catch(() => go('attendance'));
+  }, [profile?.id]);
   const backupRole = can.backup(profile?.role);
   // انتهاء الجلسة بالخمول: يُخفى المحتوى فورا ثم الخروج (لا تمنعه نافذة النسخة الاحتياطية)
   const [locked, setLocked] = useState(false);
-  const forceLogout = useCallback(() => {
+  const forceLogout = useCallback((reason: 'idle' | 'remote' = 'idle') => {
     setLocked(true);
     setAskBackup(false);
-    logout().finally(() => setLocked(false));
+    logout(reason).finally(() => setLocked(false));
   }, [logout]);
 
   // تنبيه المتصفح عند إغلاق التبويب مع تعديلات لم تُحفظ نسختها الاحتياطية
@@ -119,7 +141,7 @@ export default function App() {
       <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-white p-6 text-center">
         <img src="/logo.png" alt="" className="h-20 w-20" />
         <p className="font-bold">{problem}</p>
-        <Button variant="outline" onClick={logout}>تسجيل الخروج</Button>
+        <Button variant="outline" onClick={() => logout()}>تسجيل الخروج</Button>
       </div>
     );
 
@@ -142,6 +164,8 @@ export default function App() {
   else if (section === 'incubator') page = <Incubator tab={route[1]} />;
   else if (section === 'buffet') page = <Buffet tab={route[1]} />;
   else if (section === 'guide') page = <Guide />;
+  else if (section === 'attendance') page = <Attendance tab={route[1]} />;
+  else if (section === 'audit') page = <AuditLog />;
   else page = <Dashboard />;
 
   const nav = (
@@ -244,7 +268,7 @@ export default function App() {
         </Modal>
       )}
       <NotificationWatcher />
-      <IdleGuard onExpire={forceLogout} onRemoteLogout={forceLogout} />
+      <IdleGuard onExpire={() => forceLogout('idle')} onRemoteLogout={() => forceLogout('remote')} />
       <Toaster />
     </div>
   );

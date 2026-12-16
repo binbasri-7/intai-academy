@@ -45,6 +45,7 @@ import {
 } from './incubator';
 import type { Course, Customer, Settings } from './types';
 import { markDirty } from './session';
+import { logged } from './audit';
 
 type Me = { id: string; name: string };
 const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-5);
@@ -167,7 +168,7 @@ export const seatLabel = (id?: string) => {
 
 /* ===================== التعرفة والخطط (الإدارة) ===================== */
 
-export async function saveTariff(me: Me, t: Omit<Tariff, 'id'>) {
+async function saveTariff_(me: Me, t: Omit<Tariff, 'id'>) {
   if (!t.effectiveFrom) throw new Error('حدد تاريخ السريان');
   const ref = doc(collection(db, 'inc_tariffs'));
   await setDoc(ref, clean({ ...t, createdBy: me.name, createdAt: nowISO() }));
@@ -175,12 +176,12 @@ export async function saveTariff(me: Me, t: Omit<Tariff, 'id'>) {
   return ref.id;
 }
 
-export async function confirmSeatPrice(me: Me, id: string) {
+async function confirmSeatPrice_(me: Me, id: string) {
   await updateDoc(doc(db, 'inc_tariffs', id), { seatConfirmed: true, seatConfirmedBy: me.name, seatConfirmedAt: nowISO() });
   markDirty();
 }
 
-export async function savePlan(me: Me, p: Omit<Plan, 'id'> & { id?: string; kind: 'subscription' | 'package' }) {
+async function savePlan_(me: Me, p: Omit<Plan, 'id'> & { id?: string; kind: 'subscription' | 'package' }) {
   if (!(p.price > 0)) throw new Error('حدد سعر الخطة');
   if (p.kind === 'package' && !(Number(p.minutes) > 0)) throw new Error('حدد دقائق الباقة');
   const ref = p.id ? doc(db, 'inc_plans', p.id) : doc(collection(db, 'inc_plans'));
@@ -188,7 +189,7 @@ export async function savePlan(me: Me, p: Omit<Plan, 'id'> & { id?: string; kind
   markDirty();
 }
 
-export async function setDayClose(me: Me, date: string, closeOverride: string, reason: string) {
+async function setDayClose_(me: Me, date: string, closeOverride: string, reason: string) {
   if (!reason.trim()) throw new Error('سبب التمديد إلزامي');
   await setDoc(doc(db, 'inc_days', date), { closeOverride, reason, by: me.name, at: nowISO() });
 }
@@ -205,7 +206,7 @@ function randomToken() {
 export const qrContent = (token: string) => `INTAI-M:${token}`;
 export const tokenFromQr = (text: string) => (/^INTAI-M:([0-9a-f]{32})$/.exec(text.trim()) || [])[1] || '';
 
-export async function createMember(me: Me, c: Customer) {
+async function createMember_(me: Me, c: Customer) {
   const ex = await getDocs(query(collection(db, 'inc_members'), where('customerId', '==', c.id)));
   if (!ex.empty) throw new Error('لهذا العميل عضوية مسبقا');
   const token = randomToken();
@@ -223,7 +224,7 @@ export async function createMember(me: Me, c: Customer) {
 }
 
 /** إلغاء الرمز الحالي واستبداله برمز جديد (البطاقة القديمة لا تعمل بعدها) */
-export async function replaceQr(me: Me, m: IncMember) {
+async function replaceQr_(me: Me, m: IncMember) {
   const token = randomToken();
   const b = writeBatch(db);
   b.update(doc(db, 'inc_qr', m.qrToken), { active: false, revokedBy: me.name, revokedAt: nowISO() });
@@ -232,7 +233,7 @@ export async function replaceQr(me: Me, m: IncMember) {
   await b.commit();
 }
 
-export async function setMemberActive(m: IncMember, active: boolean) {
+async function setMemberActive_(m: IncMember, active: boolean) {
   const b = writeBatch(db);
   b.update(doc(db, 'inc_members', m.id), { active });
   b.update(doc(db, 'inc_qr', m.qrToken), { active });
@@ -261,7 +262,7 @@ async function nextReceiptNo(tx: any) {
 }
 
 /** شحن رصيد مالي (دفعة مقدمة): سند قبض معلق Dr الصندوق / Cr أرصدة عملاء الحاضنة */
-export async function topUpWallet(me: Me, c: Pick<Customer, 'id' | 'name'>, amount: number, currency: string, method: string, settings: Settings, opId = rid()) {
+async function topUpWallet_(me: Me, c: Pick<Customer, 'id' | 'name'>, amount: number, currency: string, method: string, settings: Settings, opId = rid()) {
   if (!(amount > 0)) throw new Error('المبلغ غير صحيح');
   const moveRef = doc(db, 'inc_moves', `topup_${opId}`);
   const entryId = `inc_topup_${opId}`;
@@ -286,7 +287,7 @@ export async function topUpWallet(me: Me, c: Pick<Customer, 'id' | 'name'>, amou
 }
 
 /** شراء باقة دقائق مدفوعة من خطط الإدارة */
-export async function buyPackage(me: Me, c: Pick<Customer, 'id' | 'name'>, plan: Plan & { kind?: string }, method: string, settings: Settings, opId = rid()) {
+async function buyPackage_(me: Me, c: Pick<Customer, 'id' | 'name'>, plan: Plan & { kind?: string }, method: string, settings: Settings, opId = rid()) {
   if (!plan.minutes || !(plan.price > 0)) throw new Error('باقة غير صالحة');
   const moveRef = doc(db, 'inc_moves', `pkg_${opId}`);
   const entryId = `inc_pkg_${opId}`;
@@ -310,7 +311,7 @@ export async function buyPackage(me: Me, c: Pick<Customer, 'id' | 'name'>, plan:
 }
 
 /** اشتراك شهري من خطة الإدارة (لا تجديد آلي) */
-export async function sellSubscription(me: Me, c: Pick<Customer, 'id' | 'name'>, plan: Plan, start: string, method: string, settings: Settings, opId = rid()) {
+async function sellSubscription_(me: Me, c: Pick<Customer, 'id' | 'name'>, plan: Plan, start: string, method: string, settings: Settings, opId = rid()) {
   const ref = doc(db, 'inc_subs', `sub_${opId}`);
   const entryId = `inc_sub_${opId}`;
   const end = subscriptionEnd(start, plan.period, plan.days || 30);
@@ -349,7 +350,7 @@ export async function sellSubscription(me: Me, c: Pick<Customer, 'id' | 'name'>,
   return end;
 }
 
-export async function setSubStatus(id: string, status: IncSub['status']) {
+async function setSubStatus_(id: string, status: IncSub['status']) {
   await updateDoc(doc(db, 'inc_subs', id), { status });
 }
 
@@ -359,7 +360,7 @@ export async function setSubStatus(id: string, status: IncSub['status']) {
  * بدء جلسة مقعد: قفل ذري للمقعد والجهاز والشخص في معاملة واحدة.
  * التعرفة تُثبت لحظة البداية. وقت البداية من الخادم.
  */
-export async function startSeatSession(
+async function startSeatSession_(
   me: Me,
   c: Pick<Customer, 'id' | 'name'>,
   seat: string,
@@ -404,7 +405,7 @@ export async function startSeatSession(
 }
 
 /** تشغيل/إيقاف/تبديل جهاز الأكاديمية أثناء الجلسة (فترات بوقت الخادم) */
-export async function setSessionDevice(sessionId: string, device: string | null) {
+async function setSessionDevice_(sessionId: string, device: string | null) {
   // المرحلة 1: إغلاق الفترة الحالية بوقت الخادم
   const ref = doc(db, 'inc_sessions', sessionId);
   const cur = (await getDocFromServer(ref)).data() as IncSession;
@@ -432,7 +433,7 @@ export async function setSessionDevice(sessionId: string, device: string | null)
 }
 
 /** نقل المقعد مع استمرار نفس الجلسة */
-export async function moveSeat(sessionId: string, to: string) {
+async function moveSeat_(sessionId: string, to: string) {
   await runTransaction(db, async (tx) => {
     const ref = doc(db, 'inc_sessions', sessionId);
     const s = (await tx.get(ref)).data() as IncSession;
@@ -445,7 +446,7 @@ export async function moveSeat(sessionId: string, to: string) {
 }
 
 /** تعديل وقت (البداية) بسبب وفاعل — للإدارة */
-export async function editStartTime(me: Me, s: IncSession, newStartMs: number, reason: string) {
+async function editStartTime_(me: Me, s: IncSession, newStartMs: number, reason: string) {
   if (!reason.trim()) throw new Error('السبب إلزامي');
   const { Timestamp } = await import('firebase/firestore');
   await updateDoc(doc(db, 'inc_sessions', s.id), {
@@ -455,7 +456,7 @@ export async function editStartTime(me: Me, s: IncSession, newStartMs: number, r
 }
 
 /** المرحلة 1 للخروج: تسجيل وقت الخروج من الخادم (يُغلق فترة الجهاز إن وُجدت) */
-export async function requestExit(sessionId: string) {
+async function requestExit_(sessionId: string) {
   const ref = doc(db, 'inc_sessions', sessionId);
   const cur = (await getDocFromServer(ref)).data() as IncSession;
   if (cur.status === 'closed') return cur;
@@ -463,7 +464,7 @@ export async function requestExit(sessionId: string) {
   return { id: sessionId, ...((await getDocFromServer(ref)).data() as Omit<IncSession, 'id'>) } as IncSession;
 }
 
-export async function cancelExit(sessionId: string) {
+async function cancelExit_(sessionId: string) {
   await updateDoc(doc(db, 'inc_sessions', sessionId), { status: 'open', endAt: deleteField() });
 }
 
@@ -528,7 +529,7 @@ export function previewSettlement(s: IncSession, cov: Awaited<ReturnType<typeof 
  * يُحدث: الجلسة (لقطة التسوية ورقم الإشعار)، المحفظة (خصم الرصيد والدقائق، الأهلية، المكافآت)،
  * الاشتراك (الدقائق المتبقية)، الحركات، ويُنشئ قيودا معلقة: سند قبض للمقبوض فقط + قيد يومية للباقي.
  */
-export async function confirmExit(me: Me, sessionId: string, o: ExitOptions, settings: Settings, closeOverride?: string) {
+async function confirmExit_(me: Me, sessionId: string, o: ExitOptions, settings: Settings, closeOverride?: string) {
   if ((o.discount || 0) > 0 && !o.discountReason?.trim()) throw new Error('سبب الخصم إلزامي');
   const ref = doc(db, 'inc_sessions', sessionId);
   const res = await runTransaction(db, async (tx) => {
@@ -661,7 +662,7 @@ export async function confirmExit(me: Me, sessionId: string, o: ExitOptions, set
 }
 
 /** سداد متبقٍ لاحقا على نفس المرجع: سند قبض معلق Dr الصندوق / Cr ذمم الحاضنة، ويُفرج عن الأهلية المعلقة */
-export async function payLaterDebt(me: Me, sessionId: string, amount: number, method: string, settings: Settings, opId = rid()) {
+async function payLaterDebt_(me: Me, sessionId: string, amount: number, method: string, settings: Settings, opId = rid()) {
   const ref = doc(db, 'inc_sessions', sessionId);
   await runTransaction(db, async (tx) => {
     const s = { id: sessionId, ...((await tx.get(ref)).data() as Omit<IncSession, 'id'>) } as IncSession;
@@ -715,7 +716,7 @@ export function courseConflict(courses: Course[], date: string, start: string, e
   );
 }
 
-export async function bookRoom(me: Me, c: Pick<Customer, 'id' | 'name'>, b: { date: string; start: string; end: string; people?: number; notes?: string }, tariff: Tariff, courses: Course[], closeOverride?: string) {
+async function bookRoom_(me: Me, c: Pick<Customer, 'id' | 'name'>, b: { date: string; start: string; end: string; people?: number; notes?: string }, tariff: Tariff, courses: Course[], closeOverride?: string) {
   if (b.end <= b.start) throw new Error('وقت النهاية قبل البداية');
   if (b.start < tariff.open || b.end > (closeOverride || tariff.close)) throw new Error('الحجز خارج الدوام');
   if ((b.people || 0) > tariff.roomCapacity) throw new Error(`سعة القاعة ${tariff.roomCapacity}`);
@@ -732,7 +733,7 @@ export async function bookRoom(me: Me, c: Pick<Customer, 'id' | 'name'>, b: { da
   markDirty();
 }
 
-export async function cancelBooking(b: IncBooking, reason: string) {
+async function cancelBooking_(b: IncBooking, reason: string) {
   if (!reason.trim()) throw new Error('السبب إلزامي');
   const batch = writeBatch(db);
   b.slots.forEach((x) => batch.delete(doc(db, 'inc_locks', `room_${x}`)));
@@ -741,7 +742,7 @@ export async function cancelBooking(b: IncBooking, reason: string) {
 }
 
 /** بدء استخدام القاعة من الحجز (وقت البداية من الخادم، والتعرفة من تأكيد الحجز) */
-export async function startRoom(me: Me, b: IncBooking) {
+async function startRoom_(me: Me, b: IncBooking) {
   const ref = doc(collection(db, 'inc_sessions'));
   await runTransaction(db, async (tx) => {
     const bs = await tx.get(doc(db, 'inc_bookings', b.id));
@@ -770,7 +771,7 @@ export async function startRoom(me: Me, b: IncBooking) {
 /* ===================== الاعتراف بإيراد الاشتراكات ===================== */
 
 /** قيد معلق للمحاسب: Dr اشتراكات مقبوضة مقدما / Cr إيراد الحاضنة بالقسط المكتسب حتى تاريخ */
-export async function recognizeSubscriptions(me: Me, subs: IncSub[], until: string, earned: (s: IncSub) => number) {
+async function recognizeSubscriptions_(me: Me, subs: IncSub[], until: string, earned: (s: IncSub) => number) {
   let n = 0;
   for (const s of subs) {
     const target = roundTo(earned(s), decimalsOf(s.currency));
@@ -786,3 +787,28 @@ export async function recognizeSubscriptions(me: Me, subs: IncSub[], until: stri
   markDirty();
   return n;
 }
+
+/* ---------- تسجيل العمليات في سجل العمليات ---------- */
+export const saveTariff = logged('incubator', 'حفظ تعرفة/إعدادات الحاضنة', saveTariff_);
+export const confirmSeatPrice = logged('incubator', 'تأكيد سعر المقعد', confirmSeatPrice_);
+export const savePlan = logged('incubator', 'حفظ باقة/اشتراك', savePlan_);
+export const setDayClose = logged('incubator', 'تعديل إغلاق يوم', setDayClose_);
+export const createMember = logged('incubator', 'تسجيل عضو حاضنة', createMember_);
+export const replaceQr = logged('incubator', 'استبدال رمز QR', replaceQr_);
+export const setMemberActive = logged('incubator', 'تفعيل/إيقاف عضو', setMemberActive_);
+export const topUpWallet = logged('incubator', 'شحن محفظة', topUpWallet_);
+export const buyPackage = logged('incubator', 'شراء باقة ساعات', buyPackage_);
+export const sellSubscription = logged('incubator', 'بيع اشتراك', sellSubscription_);
+export const setSubStatus = logged('incubator', 'تغيير حالة اشتراك', setSubStatus_);
+export const startSeatSession = logged('incubator', 'بدء جلسة مقعد', startSeatSession_);
+export const setSessionDevice = logged('incubator', 'تشغيل/إيقاف جهاز', setSessionDevice_);
+export const moveSeat = logged('incubator', 'نقل مقعد', moveSeat_);
+export const editStartTime = logged('incubator', 'تعديل وقت البدء', editStartTime_);
+export const requestExit = logged('incubator', 'طلب خروج', requestExit_);
+export const cancelExit = logged('incubator', 'إلغاء طلب خروج', cancelExit_);
+export const confirmExit = logged('incubator', 'تأكيد خروج وتسوية', confirmExit_);
+export const payLaterDebt = logged('incubator', 'سداد دين حاضنة', payLaterDebt_);
+export const bookRoom = logged('incubator', 'حجز قاعة', bookRoom_);
+export const cancelBooking = logged('incubator', 'إلغاء حجز قاعة', cancelBooking_);
+export const startRoom = logged('incubator', 'بدء استخدام قاعة', startRoom_);
+export const recognizeSubscriptions = logged('incubator', 'إثبات إيراد اشتراكات', recognizeSubscriptions_);

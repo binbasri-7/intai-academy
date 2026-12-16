@@ -13,6 +13,7 @@ import type { FinCurrency, FinEntry } from '../../lib/types';
 import { Badge, Button, Card, Empty, Field, Input, Select, Table, Tabs, Td, errorText, toast } from '../../ui';
 import { AccountPicker } from './common';
 import type { useFinAccounts } from '../../lib/finHooks';
+import { audit } from '../../lib/audit';
 
 type Accs = ReturnType<typeof useFinAccounts>;
 export { TEMPLATE_HEADERS };
@@ -322,6 +323,7 @@ export default function BankImport({ accounts }: { accounts: Accs }) {
         file: fileName, rows: rows.length, statuses: tally, written, linked, skipped,
         excluded: rows.filter((r) => r.decision === 'exclude').length, at: nowISO(), by,
       });
+      void audit('finance', `استيراد كشف ${scope.source}`, { written, linked, skipped, file: fileName });
       toast(`استُورد ${written} عملية كمسودات، ورُبط ${linked}${skipped ? `، وتُخطي ${skipped} محجوز سابقا` : ''}`);
       await notify({ id: profile!.id, name: profile!.name }, 'finance', `استيراد ${scope.source}: ${written} عملية`, `${written} مسودة بانتظار التثبيت، ${linked} ربط بالموجود`, { link: 'finance/confirm' });
       setRows(null);

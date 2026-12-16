@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { deleteDoc, deleteField, doc, getDoc, serverTimestamp, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
+import { addDoc, collection, deleteDoc, deleteField, doc, getDoc, serverTimestamp, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
 
 let env: RulesTestEnvironment;
 const ROLES = ['admin', 'deputy', 'accountant', 'registrar', 'secretary', 'trainer', 'ai_agent'] as const;
@@ -114,5 +114,56 @@ describe('سجل العميل', () => {
   it('سجلات الترحيل للإدارة فقط', async () => {
     await assertFails(setDoc(doc(as('deputy'), 'migrations', 'r1'), { x: 1 }));
     await assertSucceeds(setDoc(doc(as('admin'), 'migrations', 'r1'), { x: 1 }));
+  });
+});
+
+describe('سجل العمليات', () => {
+  const row = (uid: string) => ({ at: serverTimestamp(), uid, name: 'x', role: 'secretary', area: 'auth', action: 'تسجيل دخول', details: {} });
+  it('إضافة باسم صاحب الجلسة وبوقت الخادم فقط', async () => {
+    await assertSucceeds(addDoc(collection(as('secretary'), 'audit_log'), row('secretary')));
+    await assertFails(addDoc(collection(as('secretary'), 'audit_log'), row('admin')));
+    await assertFails(addDoc(collection(as('secretary'), 'audit_log'), { ...row('secretary'), at: Timestamp.fromMillis(1) }));
+  });
+  it('لا يعدل ولا يحذف، وتقرؤه الإدارة فقط', async () => {
+    await env.withSecurityRulesDisabled((c) => setDoc(doc(c.firestore(), 'audit_log', 'a1'), { uid: 'secretary', action: 'x' }));
+    await assertFails(updateDoc(doc(as('admin'), 'audit_log', 'a1'), { action: 'y' }));
+    await assertFails(deleteDoc(doc(as('admin'), 'audit_log', 'a1')));
+    await assertFails(getDoc(doc(as('accountant'), 'audit_log', 'a1')));
+    await assertSucceeds(getDoc(doc(as('deputy'), 'audit_log', 'a1')));
+  });
+});
+
+describe('البصمة', () => {
+  const p = (uid: string, extra = {}) => ({ uid, name: uid, type: 'in', at: serverTimestamp(), clientAt: 1, day: '2026-12-16', method: 'device', ...extra });
+  it('الموظف يبصم لنفسه بوقت الخادم فقط', async () => {
+    await assertSucceeds(addDoc(collection(as('secretary'), 'att_punches'), p('secretary')));
+    await assertFails(addDoc(collection(as('secretary'), 'att_punches'), p('registrar')));
+    await assertFails(addDoc(collection(as('secretary'), 'att_punches'), p('secretary', { at: Timestamp.fromMillis(5) })));
+    await assertFails(addDoc(collection(as('secretary'), 'att_punches'), p('secretary', { method: 'manual', reason: 'x' })));
+  });
+  it('اليدوية للإدارة بسبب، والإلغاء بعلامة لا بالحذف', async () => {
+    await assertSucceeds(addDoc(collection(as('deputy'), 'att_punches'), p('secretary', { method: 'manual', at: Timestamp.fromMillis(5), reason: 'نسي' })));
+    await assertFails(addDoc(collection(as('deputy'), 'att_punches'), p('secretary', { method: 'manual', at: Timestamp.fromMillis(5), reason: '' })));
+    await env.withSecurityRulesDisabled((c) => setDoc(doc(c.firestore(), 'att_punches', 'k1'), { uid: 'secretary', type: 'in' }));
+    await assertFails(deleteDoc(doc(as('admin'), 'att_punches', 'k1')));
+    await assertFails(updateDoc(doc(as('secretary'), 'att_punches', 'k1'), { voided: true, voidReason: 'x', voidBy: 'x' }));
+    await assertFails(updateDoc(doc(as('admin'), 'att_punches', 'k1'), { type: 'out' }));
+    await assertSucceeds(updateDoc(doc(as('admin'), 'att_punches', 'k1'), { voided: true, voidReason: 'خطأ', voidBy: 'admin' }));
+  });
+  it('الموظف يقرأ بصماته فقط', async () => {
+    await env.withSecurityRulesDisabled((c) => setDoc(doc(c.firestore(), 'att_punches', 'k2'), { uid: 'registrar', type: 'in' }));
+    await assertFails(getDoc(doc(as('secretary'), 'att_punches', 'k2')));
+    await assertSucceeds(getDoc(doc(as('registrar'), 'att_punches', 'k2')));
+  });
+  it('طلب التصحيح معلق ويقرر فيه المدير', async () => {
+    await assertSucceeds(setDoc(doc(as('secretary'), 'att_requests', 'r1'), { uid: 'secretary', status: 'pending', day: '2026-12-16' }));
+    await assertFails(setDoc(doc(as('secretary'), 'att_requests', 'r2'), { uid: 'secretary', status: 'approved' }));
+    await assertFails(updateDoc(doc(as('secretary'), 'att_requests', 'r1'), { status: 'approved' }));
+    await assertSucceeds(updateDoc(doc(as('deputy'), 'att_requests', 'r1'), { status: 'approved', decidedBy: 'd', decidedAt: 'x', note: '' }));
+  });
+  it('الدوام يحدده المدير، والموظف لا يغيّر دوامه', async () => {
+    await assertFails(updateDoc(doc(as('secretary'), 'users', 'secretary'), { schedule: { enabled: false } }));
+    await assertSucceeds(updateDoc(doc(as('deputy'), 'users', 'secretary'), { schedule: { enabled: true }, updatedAt: 'x' }));
+    await assertFails(updateDoc(doc(as('deputy'), 'users', 'secretary'), { role: 'admin' }));
   });
 });

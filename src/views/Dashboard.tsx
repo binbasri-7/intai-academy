@@ -29,7 +29,7 @@ function MyAttendanceCard({ me }: { me: UserProfile }) {
       <div>
         <div className="font-extrabold">بصمتي اليوم: {r.mark ? 'إجازة/عطلة' : r.shift ? (r.status === 'future' ? 'لم تبصم بعد' : STATUS_TEXT[r.status]) : 'ليس يوم دوام'}</div>
         <div className="text-sm text-muted">
-          {r.firstIn !== undefined ? `الدخول ${fmtMin(r.firstIn)}` : `الدوام ${me.schedule.start} – ${me.schedule.end}`}
+          {r.firstIn !== undefined ? `الدخول ${fmtMin(Math.floor(r.firstIn))}` : `الدوام ${me.schedule.start} – ${me.schedule.end}`}
           {r.lateMin ? ` · تأخير ${r.lateMin} د` : ''}
           {r.workedMin ? ` · العمل ${fmtMin(r.workedMin)} س` : ''}
         </div>

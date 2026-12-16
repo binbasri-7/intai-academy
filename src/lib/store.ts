@@ -100,7 +100,7 @@ export function useCollection<T>(
               if (filters.length) q = query(q, ...filters.map((x) => where(...norm(x))));
               return onSnapshot(
                 q,
-                (snap) => set(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+                (snap) => set(snap.docs.map((d) => ({ ...d.data(), id: d.id }))),
                 (err) => fail(err.code || err.message)
               );
             },
@@ -122,7 +122,7 @@ export function useDocument<T>(path: string | null): { data: T | null; loading: 
             (set, fail) =>
               onSnapshot(
                 doc(db, path),
-                (snap) => set(snap.exists() ? { id: snap.id, ...snap.data() } : null),
+                (snap) => set(snap.exists() ? { ...snap.data(), id: snap.id } : null),
                 (err) => fail(err.code || err.message)
               ),
             null

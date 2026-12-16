@@ -182,7 +182,9 @@ export const hallName = (t: Partial<Tariff>, id?: string) => spaceById(t, id)?.n
 async function saveTariff_(me: Me, t: Omit<Tariff, 'id'>) {
   if (!t.effectiveFrom) throw new Error('حدد تاريخ السريان');
   const ref = doc(collection(db, 'inc_tariffs'));
-  await setDoc(ref, clean({ ...t, createdBy: me.name, createdAt: nowISO() }));
+  const { id: _old, ...rest } = t as Omit<Tariff, 'id'> & { id?: string };
+  void _old;
+  await setDoc(ref, clean({ ...rest, createdBy: me.name, createdAt: nowISO() }));
   markDirty();
   return ref.id;
 }

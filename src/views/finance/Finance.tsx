@@ -1,3 +1,4 @@
+import CurrencyFix from './CurrencyFix';
 import { Fragment, useMemo, useState } from 'react';
 import { useAuth } from '../../lib/auth';
 import { can } from '../../lib/roles';
@@ -18,7 +19,7 @@ import Confirm from './Confirm';
 import Statements from './Statements';
 import BackupPanel from '../BackupPanel';
 
-type Tab = 'summary' | 'confirm' | 'entries' | 'debts' | 'statement' | 'reports' | 'chart' | 'import' | 'months' | 'migration';
+type Tab = 'summary' | 'confirm' | 'entries' | 'debts' | 'statement' | 'reports' | 'chart' | 'import' | 'months' | 'migration' | 'currencyfix';
 
 export default function Finance() {
   const { profile } = useAuth();
@@ -37,6 +38,7 @@ export default function Finance() {
     { key: 'chart', label: 'دليل الحسابات' },
     { key: 'import', label: 'استيراد من Excel' },
     { key: 'months', label: 'إقفال الأشهر' },
+    ...(can.postEntries(role) ? [{ key: 'currencyfix' as Tab, label: 'تصحيح العملات' }] : []),
     ...(can.migrate(role) ? [{ key: 'migration' as Tab, label: 'الترحيل والمطابقة' }] : []),
   ];
 
@@ -75,6 +77,7 @@ export default function Finance() {
           {tab === 'import' && <BankImport accounts={accounts} />}
           {tab === 'months' && <Months />}
           {tab === 'migration' && <Migration />}
+          {tab === 'currencyfix' && <CurrencyFix />}
         </>
       )}
       {can.backup(role) && tab === 'summary' && <BackupPanel className="mt-6" />}

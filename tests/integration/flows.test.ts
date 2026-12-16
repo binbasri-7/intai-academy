@@ -8,7 +8,8 @@ import { initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { doc, getDoc, getDocs, collection, query, setDoc, where } from 'firebase/firestore';
 import { auth, db, usernameToEmail } from '../../src/lib/firebase';
-import { DEFAULT_SETTINGS } from '../../src/lib/api';
+import { DEFAULT_SETTINGS, correctAccountCurrency } from '../../src/lib/api';
+import { makeEntry, simpleLines } from '../../src/lib/finance';
 import { createCustomer } from '../../src/lib/peopleApi';
 import { DEFAULT_TARIFF, localParts, type Tariff } from '../../src/lib/incubator';
 import { bookRoom, startRoom, type IncBooking, confirmExit, confirmSeatPrice, coverageFor, createMember, payLaterDebt, previewSettlement, requestExit, saveTariff, startSeatSession, type IncSession } from '../../src/lib/incApi';
@@ -174,5 +175,34 @@ describe('القاعتان: الاستئجار الكامل والمقاعد', (
     // السعة وحجز متداخل
     await expect(bookRoom(me('secretary'), b, { date, start: '00:00', end: '01:00', people: 3, spaceId: 'A' }, tariff, [])).rejects.toThrow('يتداخل');
     await expect(bookRoom(me('secretary'), b, { date, start: '00:00', end: '01:00', people: 9, spaceId: 'B' }, tariff, [])).rejects.toThrow('سعة');
+  });
+});
+
+describe('تصحيح عملة حساب طالب', () => {
+  it('المحاسب يصحح 6,700 ر.س إلى 6,700 ر.ي مع السند المعتمد والتاريخ المستقبلي', async () => {
+    await env.withSecurityRulesDisabled(async (c) => {
+      const d = c.firestore();
+      const e = makeEntry({ type: 'receipt', number: 501, date: '2026-12-30', lines: simpleLines('in', '1211001', '4210004', 6700, 'SAR', {}, '2026-12-30'), cashAccount: '1211001', source: 'course', status: 'posted', by: 'x' });
+      await setDoc(doc(d, 'fin_entries', 'pay_fx1_p1'), e);
+      await setDoc(doc(d, 'accounts', 'fx1'), { courseId: 'c1', studentId: 's1', currency: 'SAR', price: 57, discount: 0, payments: [{ id: 'p1', amount: 6700, date: '2026-12-30', method: 'نقدا', by: 'x', entryId: 'pay_fx1_p1', receiptNo: 501 }] });
+    });
+    await as('secretary');
+    await expect(correctAccountCurrency(me('secretary'), 'fx1', 'YER', 6700, 'خطأ عملة')).rejects.toThrow();
+    await as('accountant');
+    await correctAccountCurrency(me('accountant'), 'fx1', 'YER', 6700, 'خطأ عملة', { p1: '2026-11-30' });
+    const a = (await getDoc(doc(db, 'accounts', 'fx1'))).data()!;
+    expect(a.currency).toBe('YER');
+    expect(a.price).toBe(6700);
+    expect(a.payments[0].date).toBe('2026-11-30');
+    const e = (await getDoc(doc(db, 'fin_entries', 'pay_fx1_p1'))).data() as FinEntry;
+    expect(e.status).toBe('posted');
+    expect(e.number).toBe(501);
+    expect(e.month).toBe('2026-11');
+    expect(e.lines[0]).toMatchObject({ currency: 'YER', debit: 6700 });
+    expect(e.lines[1].credit).toBeCloseTo(16.34, 1);
+    expect((e as any).corrections[0].by).toBe('accountant');
+    // شهر مقفل يمنع التصحيح
+    await env.withSecurityRulesDisabled((c) => setDoc(doc(c.firestore(), 'fin_months', '2026-11'), { locked: true }));
+    await expect(correctAccountCurrency(me('accountant'), 'fx1', 'SAR', 57, 'تجربة')).rejects.toThrow('مقفل');
   });
 });

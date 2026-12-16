@@ -18,6 +18,7 @@ import {
   monthReport,
   nextPunchType,
   punchMs,
+  weekday,
   type AttRequest,
   type DayKind,
   type DayMark,
@@ -60,7 +61,7 @@ const STATUS_TONE: Record<DayStatus, 'gray' | 'blue' | 'green' | 'red' | 'amber'
 const METHOD_LABEL: Record<string, string> = { webauthn: 'بصمة الجهاز', device: 'زر الجهاز', manual: 'يدوية (الإدارة)' };
 const nowDay = () => localDay(Date.now());
 const monthOf = (d: string) => d.slice(0, 7);
-const clock = (m?: number) => (m === undefined ? '—' : fmtMin(m % (24 * 60)));
+const clock = (m?: number) => (m === undefined ? '—' : fmtMin(Math.floor(m) % (24 * 60)));
 const shiftText = (s?: WorkSchedule) => (s?.enabled ? `${s.days.map((d) => WEEKDAYS[d]).join('، ')} · ${s.start} – ${s.end} · سماح ${s.graceMin} د` : 'لا يوجد دوام محدد');
 
 export default function Attendance({ tab }: { tab?: string }) {
@@ -183,7 +184,7 @@ function MyAttendance() {
       <Card className="mb-6 p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <div className="text-sm font-bold text-muted">{WEEKDAYS[new Date(now).getDay()]} {day}</div>
+            <div className="text-sm font-bold text-muted">{WEEKDAYS[weekday(day)]} {day}</div>
             <div className="ltr text-right text-4xl font-extrabold">{localTime(now)}</div>
             <div className="mt-1 text-sm text-ink-2">دوامك: {shiftText(me.schedule)}</div>
             {today.shift && (
@@ -294,7 +295,7 @@ function DaysTable({ days, punches, onVoid }: { days: DayReport[]; punches: Punc
     <Table head={['اليوم', 'الحالة', 'الدخول', 'الخروج', 'العمل', 'تأخير', 'مبكر', 'إضافي', 'البصمات']}>
       {shown.map((d) => (
         <tr key={d.day}>
-          <Td className="whitespace-nowrap">{WEEKDAYS[new Date(d.day + 'T12:00:00').getDay()]} {d.day.slice(5)}</Td>
+          <Td className="whitespace-nowrap">{WEEKDAYS[weekday(d.day)]} {d.day.slice(5)}</Td>
           <Td>
             <Badge tone={STATUS_TONE[d.status]}>{d.mark ? DAY_KIND_LABEL[d.mark.kind] : STATUS_TEXT[d.status]}</Badge>
           </Td>

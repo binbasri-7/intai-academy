@@ -8,6 +8,7 @@ import { notify } from '../lib/ops';
 import { amountInWords, cutoffOf } from '../lib/finance';
 import { exportReceipt } from '../lib/exporter';
 import type { Account, Course, Currency, Enrollment, Payment } from '../lib/types';
+import { paymentWarnings } from '../lib/paymentFix';
 import { Badge, Button, Field, Input, Modal, Select, cx, errorText, toast } from '../ui';
 
 export default function AccountModal({
@@ -68,6 +69,8 @@ export default function AccountModal({
 
   const addPayment = async () => {
     if (!(Number(amount) > 0)) return toast('اكتب المبلغ', true);
+    const warn = paymentWarnings({ amount: Number(amount), date }, { currency, price: Number(price) || 0, discount: Number(discount) || 0, payments: base.payments }, course, today());
+    if (warn.length && !window.confirm(`تنبيه قبل الحفظ:\n- ${warn.join('\n- ')}\n\nهل تريد تسجيل الدفعة كما هي؟`)) return;
     if (!account) {
       const ok = await saveFeesNow();
       if (!ok) return;

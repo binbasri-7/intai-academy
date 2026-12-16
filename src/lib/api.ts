@@ -20,6 +20,7 @@ import type {
   Course,
   Currency,
   Enrollment,
+  FinEntry,
   Mark,
   Payment,
   Product,
@@ -30,6 +31,7 @@ import type {
   UserProfile,
 } from './types';
 import { nowISO } from './format';
+import { planCorrection } from './paymentFix';
 import { ACC, cashAccountFor, cutoffOf, makeEntry, revenueAccountFor, simpleLines } from './finance';
 
 /**
@@ -460,6 +462,70 @@ const saveSettings_ = async (s: Settings) => {
   markDirty();
 };
 
+/* ---------- تصحيح عملة حساب طالب ---------- */
+/**
+ * يغير عملة الحساب وسعره، ويعيد بناء أسطر سندات دفعاته (مسودة أو معتمدة) في معاملة واحدة.
+ * يبقي رقم السند وحالته وصندوقه والمبلغ. يرفض إن كان أي سند في شهر مقفل.
+ */
+async function correctAccountCurrency_(
+  by: { id: string; name: string },
+  accountId: string,
+  newCurrency: Currency,
+  newPrice: number,
+  reason: string,
+  dateFixes: Record<string, string> = {}
+) {
+  if (!reason.trim()) throw new Error('سبب التصحيح إلزامي');
+  return runTransaction(db, async (tx) => {
+    const accRef = doc(db, 'accounts', accountId);
+    const accSnap = await tx.get(accRef);
+    if (!accSnap.exists()) throw new Error('الحساب غير موجود');
+    const acc = { id: accountId, ...(accSnap.data() as Omit<Account, 'id'>) } as Account;
+    const ids = (acc.payments || []).map((p) => p.entryId).filter(Boolean) as string[];
+    const snaps = await Promise.all(ids.map((id) => tx.get(doc(db, 'fin_entries', id))));
+    const entries = new Map(snaps.filter((x) => x.exists()).map((x) => [x.id, { id: x.id, ...x.data() } as FinEntry]));
+    const months = new Set<string>();
+    entries.forEach((e) => months.add(e.month));
+    Object.values(dateFixes).forEach((d) => months.add(d.slice(0, 7)));
+    const ms = await Promise.all([...months].map((m) => tx.get(doc(db, 'fin_months', m))));
+    const locked = new Set(ms.filter((x) => x.exists() && x.data()?.locked).map((x) => x.id));
+    const plan = planCorrection(acc, entries, newCurrency, newPrice, locked, dateFixes);
+    if (plan.blocked.length) throw new Error('لا يمكن التصحيح: ' + plan.blocked.join('، '));
+    const at = nowISO();
+    for (const it of plan.items) {
+      if (!it.entryId || !it.lines) continue;
+      const e = entries.get(it.entryId)!;
+      const m = makeEntry({ type: e.type, date: it.newDate, lines: it.lines, cashAccount: e.cashAccount, source: e.source, status: 'draft', by: e.by }); // الحالة لا تُكتب؛ تبقى كما هي
+      tx.update(doc(db, 'fin_entries', it.entryId), {
+        date: m.date,
+        month: m.month,
+        lines: m.lines,
+        accounts: m.accounts,
+        currencies: m.currencies,
+        amount: m.amount,
+        currency: m.currency,
+        baseAmount: m.baseAmount,
+        corrections: [...((e as any).corrections || []), { at, by: by.name, reason: reason.trim(), fromCurrency: e.currency, toCurrency: newCurrency, fromDate: e.date, toDate: it.newDate }],
+      });
+    }
+    const payments = (acc.payments || []).map((p, i) => {
+      const d = dateFixes[p.id || String(i)];
+      return d ? { ...p, date: d } : p;
+    });
+    tx.update(accRef, {
+      currency: newCurrency,
+      price: newPrice,
+      payments,
+      corrections: [...((acc as any).corrections || []), { at, by: by.name, reason: reason.trim(), fromCurrency: acc.currency, toCurrency: newCurrency, fromPrice: acc.price, toPrice: newPrice, entries: plan.items.filter((x) => x.entryId).map((x) => x.entryId) }],
+      updatedAt: at,
+    });
+    return plan;
+  }).then((r) => {
+    markDirty();
+    return r;
+  });
+}
+
 /* ---------- تسجيل العمليات في سجل العمليات ---------- */
 export const saveStudent = logged('students', 'حفظ بيانات طالب', saveStudent_);
 export const deleteStudent = logged('students', 'حذف طالب', deleteStudent_);
@@ -481,3 +547,4 @@ export const deleteSale = logged('finance', 'حذف بيع', deleteSale_);
 export const createStaffUser = logged('users', 'إنشاء مستخدم', createStaffUser_);
 export const updateUser = logged('users', 'تعديل مستخدم', updateUser_);
 export const saveSettings = logged('settings', 'تعديل الإعدادات', saveSettings_);
+export const correctAccountCurrency = logged('migration', 'تصحيح عملة حساب طالب وسنداته', correctAccountCurrency_);

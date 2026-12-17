@@ -20,7 +20,7 @@ import {
   type IncBooking,
   type IncSession,
 } from '../../lib/incApi';
-import { canStartAt, fmtMinutes, localParts, spacesOf, spaceSeatIds, type Tariff } from '../../lib/incubator';
+import { canStartAt, hoursText, periodAt, fmtMinutes, localParts, spacesOf, spaceSeatIds, type Tariff } from '../../lib/incubator';
 import { money, num } from '../../lib/format';
 import type { Customer } from '../../lib/types';
 import { Badge, Button, Card, Empty, Field, Input, Modal, Select, cx, errorText, toast } from '../../ui';
@@ -63,7 +63,7 @@ export default function Board({ tariff }: { tariff: Tariff }) {
         </Card>
       )}
       <div className="mb-3 flex flex-wrap gap-2 text-sm">
-        <Badge tone="blue">الدوام {tariff.open} - {closeOverride || tariff.close}{closeOverride ? ' (ممدد)' : ''}</Badge>
+        <Badge tone="blue">الدوام {hoursText(tariff, closeOverride)}{closeOverride ? ' (ممدد)' : ''}</Badge>
         <Badge>{open.data.filter((s) => s.kind === 'seat').length} من {seatIds(tariff).length} مقعد مشغول</Badge>
         {tariff.devices.map((d) => (
           <Badge key={d} tone={devicesUsed.has(d) ? 'amber' : 'green'}>{d}: {devicesUsed.has(d) ? 'مستخدم' : 'متاح'}</Badge>
@@ -91,7 +91,7 @@ export default function Board({ tariff }: { tariff: Tariff }) {
                 .map((seat) => {
                   const s = bySeat.get(seat);
                   const ch = s ? sessionCharge(s, closeOverride) : null;
-                  const near = s && ch && (localParts(Date.now()).minutes > (parseInt((closeOverride || tariff.close).slice(0, 2)) * 60 + parseInt((closeOverride || tariff.close).slice(3))) - 15);
+                  const near = s && ch && (localParts(Date.now()).minutes > (parseInt(periodAt(Date.now(), tariff, closeOverride).close.slice(0, 2)) * 60 + parseInt(periodAt(Date.now(), tariff, closeOverride).close.slice(3))) - 15);
                   return (
                     <button
                       key={seat}

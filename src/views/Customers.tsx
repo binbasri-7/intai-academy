@@ -7,7 +7,7 @@ import { addOrder, addOrderReceipt, deleteOrder, servicesOf } from '../lib/ops';
 import { createCustomer, updatePerson } from '../lib/peopleApi';
 import { findCandidates, latinDigits, phoneKey, TRAIT_LABEL, type Trait } from '../lib/people';
 import CustomerMerge from './CustomerMerge';
-import type { IncSession, IncSub, IncWallet } from '../lib/incApi';
+import { createMember, type IncSession, type IncSub, type IncWallet } from '../lib/incApi';
 import { CURRENCY_LABEL, CURRENCY_NAME, fmtDate, money, normalize, num, reminderMessage, today, waLink } from '../lib/format';
 import { amountInWords, revenueAccountFor } from '../lib/finance';
 import { exportExcel, exportPdf, exportReceipt, type Report } from '../lib/exporter';
@@ -150,10 +150,18 @@ function CustomerList() {
   );
 }
 
-export function CustomerForm({ customer, onClose, onSaved }: { customer?: Customer; onClose: () => void; onSaved?: (id: string) => void }) {
+export function CustomerForm({ customer, initial, onClose, onSaved, onPick }: {
+  customer?: Customer;
+  /** قيم أولية لعميل جديد (مثل الاسم المكتوب في البحث) */
+  initial?: Partial<Customer>;
+  onClose: () => void;
+  onSaved?: (id: string, data: Customer) => void;
+  /** عند وجود سجل مطابق: اختياره بدل فتح صفحته (للاستخدام من داخل الحاضنة) */
+  onPick?: (c: Customer) => void;
+}) {
   const { profile } = useAuth();
   const all = useCollection<Customer>('customers');
-  const [f, setF] = useState<Partial<Customer>>(customer || { name: '', phone: '', type: 'فرد', contact: '', city: '', notes: '' });
+  const [f, setF] = useState<Partial<Customer>>(customer || { name: '', phone: '', type: 'فرد', contact: '', city: '', notes: '', ...initial });
   const [busy, setBusy] = useState(false);
   const cands = useMemo(
     () => (f.name && f.name.trim().length >= 3 ? findCandidates({ name: f.name, phone: f.phone, whatsapp: f.whatsapp, idNumber: f.idNumber }, all.data.filter((c) => c.id !== customer?.id)).slice(0, 4) : []),
@@ -169,7 +177,7 @@ export function CustomerForm({ customer, onClose, onSaved }: { customer?: Custom
       if (id) await updatePerson(id, data);
       else id = (await createCustomer(profile!.name, data)).id;
       toast('تم الحفظ');
-      onSaved?.(id!);
+      onSaved?.(id!, { ...data, id: id! });
       onClose();
     } catch (e) {
       toast(errorText(e), true);
@@ -200,7 +208,8 @@ export function CustomerForm({ customer, onClose, onSaved }: { customer?: Custom
                     <b>{c.person.name}</b> {c.person.customerNo ? `(رقم ${c.person.customerNo})` : ''} <span className="text-emerald-700">{c.reasons.join('، ')}</span>
                     {c.conflicts.length > 0 && <span className="text-red-700"> · {c.conflicts.join('، ')}</span>}
                   </span>
-                  {!customer && <Button size="sm" variant="ghost" onClick={() => { onClose(); go(`customers/${c.person.id}`); }}>فتح</Button>}
+                  {!customer && onPick && <Button size="sm" variant="ghost" onClick={() => { onPick(c.person); onClose(); }}>اختياره</Button>}
+                  {!customer && !onPick && <Button size="sm" variant="ghost" onClick={() => { onClose(); go(`customers/${c.person.id}`); }}>فتح</Button>}
                 </div>
               ))}
             </div>
@@ -260,6 +269,7 @@ function CustomerPage({ id }: { id: string }) {
   const incSubs = useCollection<IncSub>('inc_subs', [['customerId', id]], incRead);
   const incSessions = useCollection<IncSession>('inc_sessions', [['customerId', id]], incRead);
   const c = customers.data.find((x) => x.id === id);
+  const [memberBusy, setMemberBusy] = useState(false);
   const [tab, setTab] = useState<Tab>('student');
   const back = sessionStorage.getItem('intai:return');
   const [edit, setEdit] = useState(false);
@@ -558,7 +568,24 @@ function CustomerPage({ id }: { id: string }) {
             <div className="sm:col-span-4">
               الاشتراكات: {incSubs.data.length ? incSubs.data.map((x) => `${x.planName} (${fmtDate(x.start)} - ${fmtDate(x.end)}، ${x.status === 'active' ? 'فعال' : x.status === 'paused' ? 'موقوف' : 'منتهي'}${x.minutesLeft !== null ? `، متبقي ${num(x.minutesLeft)} دقيقة` : ''})`).join(' · ') : 'لا يوجد'}
             </div>
-            {can.incubator(role) && <div className="sm:col-span-4"><Button size="sm" variant="outline" onClick={() => go('incubator/members')}>فتح في حاضنة الأعمال</Button></div>}
+            {can.incubator(role) && (
+              <div className="flex flex-wrap gap-2 sm:col-span-4">
+                {!members.data.length && c && (
+                  <Button size="sm" busy={memberBusy} onClick={async () => {
+                    setMemberBusy(true);
+                    try {
+                      await createMember({ id: profile!.id, name: profile!.name }, c);
+                      toast('أُنشئ حسابه في الحاضنة');
+                    } catch (e) {
+                      toast(errorText(e), true);
+                    } finally {
+                      setMemberBusy(false);
+                    }
+                  }}>إنشاء حساب في الحاضنة</Button>
+                )}
+                <Button size="sm" variant="outline" onClick={() => go('incubator/members')}>فتح في حاضنة الأعمال</Button>
+              </div>
+            )}
           </Card>
           <Card>
             {!incSessions.data.length ? (

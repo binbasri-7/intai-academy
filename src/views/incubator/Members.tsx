@@ -72,7 +72,7 @@ function AddMember({ onClose }: { onClose: () => void }) {
   const [c, setC] = useState<Customer | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async () => {
-    if (!c) return toast('اختر العميل من سجل العملاء', true);
+    if (!c) return toast('ابحث عن العميل أو أضفه بزر «+ عميل جديد»', true);
     setBusy(true);
     try {
       await createMember({ id: profile!.id, name: profile!.name }, c);

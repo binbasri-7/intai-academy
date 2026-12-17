@@ -33,6 +33,8 @@ import {
   hallTariff,
   cappedEnd,
   canStartAt,
+  hoursText,
+  tariffPeriods,
   computeCharge,
   decimalsOf,
   localParts,
@@ -487,7 +489,7 @@ async function cancelExit_(sessionId: string) {
 export function sessionCharge(s: IncSession, closeOverride?: string, nowMs?: number) {
   const start = tsMs(s.startAt);
   const rawEnd = s.endAt ? tsMs(s.endAt) : nowMs || Date.now();
-  const cap = cappedEnd(start, rawEnd, s.tariff.close, closeOverride);
+  const cap = cappedEnd(start, rawEnd, s.tariff, closeOverride);
   const intervals: Interval[] = [...(s.deviceIntervals || [])];
   if (s.device && s.deviceOnAt) intervals.push({ start: tsMs(s.deviceOnAt), end: cap.end });
   const charge = computeCharge({ kind: s.kind, start, end: cap.end, device: intervals, tariff: s.tariff });
@@ -736,7 +738,8 @@ async function bookRoom_(me: Me, c: Pick<Customer, 'id' | 'name'>, b: { date: st
   const sp = spaceById(tariff, b.spaceId);
   if (!sp || !sp.active || !sp.rentable) throw new Error('هذه القاعة غير متاحة للاستئجار');
   if (b.end <= b.start) throw new Error('وقت النهاية قبل البداية');
-  if (b.start < tariff.open || b.end > (closeOverride || tariff.close)) throw new Error('الحجز خارج الدوام');
+  const inHours = tariffPeriods(tariff).some((p, i, a) => b.start >= p.open && b.end <= (i === a.length - 1 && closeOverride && closeOverride > p.close ? closeOverride : p.close));
+  if (!inHours) throw new Error(`الحجز خارج الدوام (${hoursText(tariff, closeOverride)})`);
   if ((b.people || 0) > sp.capacity) throw new Error(`سعة ${sp.name} ${sp.capacity}`);
   const cc = courseConflict(courses, b.date, b.start, b.end, sp.id);
   if (cc) throw new Error(`${sp.name} محجوزة لدورة ${cc.name} (${cc.startTime}-${cc.endTime})`);

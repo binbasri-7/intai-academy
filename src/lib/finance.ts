@@ -350,6 +350,9 @@ export function simpleLines(
 /** يضيف حركات القيود المعتمدة إلى الأرصدة (مدين - دائن) */
 export function applyEntries(base: Balances, entries: Pick<FinEntry, 'lines' | 'status' | 'date'>[]): Balances {
   const b: Balances = JSON.parse(JSON.stringify(base || {}));
+  // أرصدة إقفال قديمة حُفظت بلا معادل: يبدأ المعادل من تحويل أرصدتها، لا من الصفر
+  // (وإلا ظهر معادل الصندوق = حركات الأشهر المفتوحة فقط)
+  for (const acc of Object.values(b)) if (acc[BASE_KEY] === undefined) acc[BASE_KEY] = baseOf(acc);
   for (const e of entries) {
     if (e.status !== 'posted') continue;
     for (const l of e.lines) {

@@ -117,3 +117,43 @@ describe('قاعات الحاضنة', () => {
     expect(hallLockKey('A', '9')).toBe('room_A_9');
   });
 });
+
+describe('دوام بفترتين (8:30–1:00 و4:30–8:00)', () => {
+  const T: WorkSchedule = { ...S, start: '08:30', end: '13:00', start2: '16:30', end2: '20:00' };
+  it('الحضور الكامل: الاستراحة لا تُحسب والمقرر 8 ساعات', () => {
+    const r = dayReport(T, SUN, [P(SUN, '08:30', 'in'), P(SUN, '13:00', 'out'), P(SUN, '16:30', 'in'), P(SUN, '20:00', 'out')], [], LATER);
+    expect(r.status).toBe('present');
+    expect(r.scheduledMin).toBe(270 + 210);
+    expect(r.workedMin).toBe(480);
+    expect(r.lateMin + r.earlyMin + r.overtimeMin).toBe(0);
+    expect(r.shift!.periods.length).toBe(2);
+  });
+  it('التأخير والخروج المبكر لكل فترة على حدة', () => {
+    const r = dayReport(T, SUN, [P(SUN, '08:50', 'in'), P(SUN, '13:00', 'out'), P(SUN, '16:45', 'in'), P(SUN, '19:30', 'out')], [], LATER);
+    expect(r.lateMin).toBe(20 + 15);
+    expect(r.earlyMin).toBe(30);
+  });
+  it('غياب الفترة المسائية = غياب فترة (نصف يوم)', () => {
+    const r = dayReport(T, SUN, [P(SUN, '08:30', 'in'), P(SUN, '13:00', 'out')], [], LATER);
+    expect(r.status).toBe('partial');
+    expect(r.absentPeriods).toBe(1);
+    expect(r.earlyMin).toBe(0);
+  });
+  it('اليوم الجاري وقت الاستراحة ليس غياب فترة', () => {
+    const now = localToMs(SUN, '14:00');
+    const r = dayReport(T, SUN, [P(SUN, '08:30', 'in'), P(SUN, '13:00', 'out')], [], now);
+    expect(r.status).toBe('present');
+    expect(r.absentPeriods).toBe(0);
+  });
+  it('غياب اليوم كله والملخص يحسب نصف اليوم', () => {
+    const m = monthReport({ ...T, since: '2026-12-13' }, '2026-12', [P(SUN, '16:30', 'in'), P(SUN, '20:00', 'out')], [], localToMs('2026-12-14', '23:00'));
+    expect(m.summary.partialDays).toBe(1);
+    expect(m.summary.absentDays).toBe(1); // الاثنين 14
+    expect(m.summary.rate).toBe(25); // (1 - 0.5) / 2
+  });
+  it('يوم مخصص بلا مسائية', () => {
+    const r = dayReport({ ...T, perDay: { '0': { start: '08:30', end: '13:00', start2: '', end2: '' } } }, SUN, [P(SUN, '08:30', 'in'), P(SUN, '13:00', 'out')], [], LATER);
+    expect(r.status).toBe('present');
+    expect(r.scheduledMin).toBe(270);
+  });
+});

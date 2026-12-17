@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   billedMinutes,
   canStartAt,
+  hoursText,
   cappedEnd,
   computeCharge,
   earnedSubscription,
@@ -177,6 +178,20 @@ describe('الدوام', () => {
     const r = cappedEnd(at('09:00'), at('17:00'), '13:00');
     expect(r.capped).toBe(true);
     expect(r.end).toBe(at('13:00'));
+  });
+  it('فترة مسائية احتياطية: البدء فيها مسموح، والاستراحة ممنوعة', () => {
+    const t2 = { ...t, open2: '16:30', close2: '20:00' };
+    expect(canStartAt(at('14:00'), t2).ok).toBe(false);
+    expect(canStartAt(at('14:00'), t2).why).toContain('16:30');
+    expect(canStartAt(at('16:30'), t2).ok).toBe(true);
+    expect(canStartAt(at('19:10'), t2).ok).toBe(false);
+    expect(canStartAt(at('16:30'), t).ok).toBe(false); // بلا مسائية
+    expect(hoursText(t2)).toBe('08:30 - 13:00 و 16:30 - 20:00');
+  });
+  it('نسيان الخروج: السقف نهاية الفترة التي بدأت فيها الجلسة', () => {
+    const t2 = { ...t, open2: '16:30', close2: '20:00' };
+    expect(cappedEnd(at('09:00'), at('17:00'), t2).end).toBe(at('13:00'));
+    expect(cappedEnd(at('17:00'), at('22:00'), t2).end).toBe(at('20:00'));
   });
   it('خانات القاعة لا تتداخل للحجوزات المتتالية', () => {
     const a = roomSlots(at('10:00'), at('11:00'));

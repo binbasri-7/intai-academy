@@ -17,6 +17,7 @@ import {
   localTime,
   monthReport,
   nextPunchType,
+  periodsText,
   punchMs,
   weekday,
   type AttRequest,
@@ -55,6 +56,7 @@ const STATUS_TONE: Record<DayStatus, 'gray' | 'blue' | 'green' | 'red' | 'amber'
   future: 'gray',
   absent: 'red',
   present: 'green',
+  partial: 'amber',
   ongoing: 'green',
   incomplete: 'amber',
 };
@@ -62,7 +64,7 @@ const METHOD_LABEL: Record<string, string> = { webauthn: 'بصمة الجهاز'
 const nowDay = () => localDay(Date.now());
 const monthOf = (d: string) => d.slice(0, 7);
 const clock = (m?: number) => (m === undefined ? '—' : fmtMin(Math.floor(m) % (24 * 60)));
-const shiftText = (s?: WorkSchedule) => (s?.enabled ? `${s.days.map((d) => WEEKDAYS[d]).join('، ')} · ${s.start} – ${s.end} · سماح ${s.graceMin} د` : 'لا يوجد دوام محدد');
+const shiftText = (s?: WorkSchedule) => (s?.enabled ? `${s.days.map((d) => WEEKDAYS[d]).join('، ')} · ${periodsText(s)} · سماح ${s.graceMin} د` : 'لا يوجد دوام محدد');
 
 export default function Attendance({ tab }: { tab?: string }) {
   const { profile } = useAuth();
@@ -144,6 +146,7 @@ function MyAttendance() {
   const report = useMemo(() => monthReport(me.schedule, month, data.punches.filter((p) => !p.voided), myMarks(data.marks), now), [data.punches, data.marks, month, now, me.schedule]);
   const s = report.summary;
   const needBio = !!me.schedule?.requireBiometric;
+  const [showDev, setShowDev] = useState(false);
   const credIds = devices.data.map((d) => d.id);
 
   const doPunch = async (type: PunchType) => {
@@ -219,6 +222,7 @@ function MyAttendance() {
         )}
       </Card>
 
+      {needBio || devices.data.length > 0 || showDev ? (
       <Card className="mb-6 p-4">
         <div className="mb-2 font-extrabold">بصمة الجهاز</div>
         <p className="mb-3 text-sm text-ink-2">
@@ -240,6 +244,12 @@ function MyAttendance() {
           </Button>
         </div>
       </Card>
+      ) : (
+        <div className="mb-6 text-sm text-muted">
+          الحضور بالزر مباشرة.{' '}
+          <button className="font-bold text-brand underline" onClick={() => setShowDev(true)}>تسجيل بصمة الجهاز (اختياري)</button>
+        </div>
+      )}
 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-extrabold">ملخص الشهر</h2>
@@ -277,7 +287,7 @@ function MyAttendance() {
 function SummaryStats({ s }: { s: ReturnType<typeof monthReport>['summary'] }) {
   return (
     <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
-      <Stat label="أيام الدوام" value={s.workdays} sub={`حضور ${s.presentDays} · غياب ${s.absentDays}`} />
+      <Stat label="أيام الدوام" value={s.workdays} sub={`حضور ${s.presentDays} · غياب ${s.absentDays}${s.partialDays ? ` · غياب فترة ${s.partialDays}` : ""}`} />
       <Stat label="ساعات العمل" value={fmtMin(s.workedMin)} sub={`المقرر ${fmtMin(s.scheduledMin)}`} />
       <Stat label="التأخير" value={`${s.lateMin} د`} sub={`${s.lateDays} يوم`} />
       <Stat label="الخروج المبكر" value={`${s.earlyMin} د`} sub={`${s.earlyDays} يوم`} />
@@ -400,7 +410,7 @@ function TodayBoard() {
           {rows.map(({ u, r }) => (
             <tr key={u.id}>
               <Td className="font-bold">{u.name}</Td>
-              <Td className="ltr">{r.shift ? `${clock(r.shift.start)} – ${clock(r.shift.end)}` : '—'}</Td>
+              <Td className="ltr">{r.shift ? r.shift.periods.map((p) => `${clock(p.start)}–${clock(p.end)}`).join(' ، ') : '—'}</Td>
               <Td>{u.schedule?.enabled ? <Badge tone={STATUS_TONE[r.status]}>{r.mark ? DAY_KIND_LABEL[r.mark.kind] : r.status === 'future' && r.shift ? 'لم يبصم بعد' : STATUS_TEXT[r.status]}</Badge> : <Badge>بلا دوام</Badge>}</Td>
               <Td className="ltr">{clock(r.firstIn)}</Td>
               <Td className={cx(r.lateMin > 0 && 'font-bold text-red-700')}>{r.lateMin ? `${r.lateMin} د` : '—'}</Td>
@@ -470,8 +480,8 @@ function MonthBoard() {
   const report = (): Report => ({
     title: `تقرير الحضور الشهري ${month}`,
     info: [['الشهر', month], ['أعده', profile!.name]],
-    headers: ['الموظف', 'أيام الدوام', 'الحضور', 'الغياب', 'أيام التأخير', 'دقائق التأخير', 'دقائق الخروج المبكر', 'ساعات العمل', 'الساعات المقررة', 'الإضافي', 'بصمات ناقصة', 'إجازات', 'الالتزام %'],
-    rows: rows.map(({ u, rep: { summary: s } }) => [u.name, s.workdays, s.presentDays, s.absentDays, s.lateDays, s.lateMin, s.earlyMin, fmtMin(s.workedMin), fmtMin(s.scheduledMin), fmtMin(s.overtimeMin), s.missing, s.leaveDays, s.rate]),
+    headers: ['الموظف', 'أيام الدوام', 'الحضور', 'الغياب', 'غياب فترة', 'أيام التأخير', 'دقائق التأخير', 'دقائق الخروج المبكر', 'ساعات العمل', 'الساعات المقررة', 'الإضافي', 'بصمات ناقصة', 'إجازات', 'الالتزام %'],
+    rows: rows.map(({ u, rep: { summary: s } }) => [u.name, s.workdays, s.presentDays, s.absentDays, s.partialDays, s.lateDays, s.lateMin, s.earlyMin, fmtMin(s.workedMin), fmtMin(s.scheduledMin), fmtMin(s.overtimeMin), s.missing, s.leaveDays, s.rate]),
     orientation: 'landscape',
     filename: `حضور_${month}`,
   });
@@ -481,7 +491,7 @@ function MonthBoard() {
         <Input type="month" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} className="w-44" />
         <Button size="sm" variant="outline" onClick={() => exportPdf(report(), settings)}>PDF</Button>
         <Button size="sm" variant="outline" onClick={() => exportExcel(report(), settings)}>Excel</Button>
-        <span className="text-xs text-muted">التأخير يُحسب كاملا من بداية الدوام إذا تجاوز دقائق السماح</span>
+        <span className="text-xs text-muted">التأخير والخروج المبكر يُحسبان لكل فترة على حدة، والاستراحة بين الفترتين لا تُحسب</span>
       </div>
       <Card>
         {!rows.length ? (
@@ -493,7 +503,7 @@ function MonthBoard() {
                 <Td className="font-bold">{u.name}</Td>
                 <Td>{s.workdays}</Td>
                 <Td>{s.presentDays}</Td>
-                <Td className={cx(s.absentDays > 0 && 'font-bold text-red-700')}>{s.absentDays}</Td>
+                <Td className={cx(s.absentDays > 0 && 'font-bold text-red-700')}>{s.absentDays}{s.partialDays ? <span className="text-xs text-amber-700"> +{s.partialDays} فترة</span> : null}</Td>
                 <Td>{s.lateMin} د <span className="text-xs text-muted">({s.lateDays} يوم)</span></Td>
                 <Td>{s.earlyMin} د</Td>
                 <Td className="ltr">{fmtMin(s.workedMin)}</Td>
@@ -693,14 +703,22 @@ function Schedules() {
 }
 
 export function ScheduleModal({ user, onClose }: { user: UserProfile; onClose: () => void }) {
-  const [s, setS] = useState<WorkSchedule>({ ...DEFAULT_SCHEDULE, since: nowDay(), ...(user.schedule || {}) });
+  // دوام محفوظ يبقى كما هو (فترة أو فترتان)؛ الجديد يبدأ بالافتراضي: فترتان
+  const [s, setS] = useState<WorkSchedule>(user.schedule ? { ...DEFAULT_SCHEDULE, start2: '', end2: '', since: nowDay(), ...user.schedule } : { ...DEFAULT_SCHEDULE, since: nowDay() });
   const [busy, setBusy] = useState(false);
   const set = (p: Partial<WorkSchedule>) => setS((o) => ({ ...o, ...p }));
   const toggleDay = (d: number) => set({ days: s.days.includes(d) ? s.days.filter((x) => x !== d) : [...s.days, d].sort() });
-  const setPer = (d: number, k: 'start' | 'end', v: string) => {
+  const two = !!(s.start2 && s.end2);
+  const setPer = (d: number, k: 'start' | 'end' | 'start2' | 'end2', v: string) => {
+    const per = { ...(s.perDay || {}) };
+    const cur = per[String(d)] || { start: s.start, end: s.end, start2: s.start2 || '', end2: s.end2 || '' };
+    per[String(d)] = { ...cur, [k]: v };
+    set({ perDay: per });
+  };
+  const setEvening = (d: number, start2: string, end2: string) => {
     const per = { ...(s.perDay || {}) };
     const cur = per[String(d)] || { start: s.start, end: s.end };
-    per[String(d)] = { ...cur, [k]: v };
+    per[String(d)] = { ...cur, start2, end2 };
     set({ perDay: per });
   };
   const clearPer = (d: number) => {
@@ -710,6 +728,7 @@ export function ScheduleModal({ user, onClose }: { user: UserProfile; onClose: (
   };
   const save = async () => {
     if (s.enabled && !s.days.length) return toast('اختر أيام الدوام', true);
+    if (two && s.start2! < s.end) return toast('الفترة المسائية يجب أن تبدأ بعد نهاية الصباحية', true);
     setBusy(true);
     try {
       await saveSchedule(user.id, s);
@@ -734,12 +753,17 @@ export function ScheduleModal({ user, onClose }: { user: UserProfile; onClose: (
         ))}
       </div>
       <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        <Field label="بداية الدوام"><Input type="time" value={s.start} onChange={(e) => set({ start: e.target.value })} /></Field>
-        <Field label="نهاية الدوام"><Input type="time" value={s.end} onChange={(e) => set({ end: e.target.value })} /></Field>
+        <Field label={two ? 'بداية الفترة الصباحية' : 'بداية الدوام'}><Input type="time" value={s.start} onChange={(e) => set({ start: e.target.value })} /></Field>
+        <Field label={two ? 'نهاية الفترة الصباحية' : 'نهاية الدوام'}><Input type="time" value={s.end} onChange={(e) => set({ end: e.target.value })} /></Field>
+        {two && <Field label="بداية الفترة المسائية"><Input type="time" value={s.start2} onChange={(e) => set({ start2: e.target.value })} /></Field>}
+        {two && <Field label="نهاية الفترة المسائية"><Input type="time" value={s.end2} onChange={(e) => set({ end2: e.target.value })} /></Field>}
         <Field label="سماح التأخير (دقيقة)"><Input type="number" min={0} value={s.graceMin} onChange={(e) => set({ graceMin: Math.max(0, +e.target.value || 0) })} /></Field>
         <Field label="سماح الخروج المبكر"><Input type="number" min={0} value={s.earlyGraceMin || 0} onChange={(e) => set({ earlyGraceMin: Math.max(0, +e.target.value || 0) })} /></Field>
         <Field label="بداية المتابعة"><Input type="date" value={s.since || ''} onChange={(e) => set({ since: e.target.value })} /></Field>
       </div>
+      <label className="mt-3 flex items-center gap-2 text-sm font-bold">
+        <input type="checkbox" checked={two} onChange={(e) => set(e.target.checked ? { start2: s.start2 || '16:30', end2: s.end2 || '20:00' } : { start2: '', end2: '' })} /> دوام بفترتين (صباحية ومسائية) — الاستراحة بينهما لا تُحسب
+      </label>
       <label className="mt-3 flex items-center gap-2 text-sm">
         <input type="checkbox" checked={!!s.requireBiometric} onChange={(e) => set({ requireBiometric: e.target.checked })} /> اشتراط بصمة الجهاز (لا يُقبل الزر العادي)
       </label>
@@ -750,8 +774,19 @@ export function ScheduleModal({ user, onClose }: { user: UserProfile; onClose: (
           return (
             <div key={d} className="flex flex-wrap items-center gap-2 text-sm">
               <span className="w-20 font-bold">{WEEKDAYS[d]}</span>
-              <Input type="time" className="w-32" value={o?.start || s.start} onChange={(e) => setPer(d, 'start', e.target.value)} />
-              <Input type="time" className="w-32" value={o?.end || s.end} onChange={(e) => setPer(d, 'end', e.target.value)} />
+              <div className="w-28"><Input type="time" value={o?.start || s.start} onChange={(e) => setPer(d, 'start', e.target.value)} /></div>
+              <div className="w-28"><Input type="time" value={o?.end || s.end} onChange={(e) => setPer(d, 'end', e.target.value)} /></div>
+              {two && (o ? o.start2 && o.end2 : true) && (
+                <>
+                  <span className="text-muted">ثم</span>
+                  <div className="w-28"><Input type="time" value={o ? o.start2 : s.start2} onChange={(e) => setPer(d, 'start2', e.target.value)} /></div>
+                  <div className="w-28"><Input type="time" value={o ? o.end2 : s.end2} onChange={(e) => setPer(d, 'end2', e.target.value)} /></div>
+                  <button className="text-xs text-muted underline" onClick={() => setEvening(d, '', '')}>بلا مسائية</button>
+                </>
+              )}
+              {two && o && !(o.start2 && o.end2) && (
+                <button className="text-xs text-brand underline" onClick={() => setEvening(d, s.start2 || '', s.end2 || '')}>إضافة مسائية</button>
+              )}
               {o && <button className="text-xs text-red-700" onClick={() => clearPer(d)}>كالمعتاد</button>}
             </div>
           );

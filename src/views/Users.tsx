@@ -6,6 +6,7 @@ import { createStaffUser, updateUser } from '../lib/api';
 import { validUsername } from '../lib/firebase';
 import type { Role, UserProfile } from '../lib/types';
 import { ScheduleModal } from './Attendance';
+import { periodsText } from '../lib/attendance';
 import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Select, Table, Td, errorText, toast } from '../ui';
 
 export default function Users() {
@@ -33,7 +34,7 @@ export default function Users() {
                 <Td className="ltr">{u.username}</Td>
                 <Td>{ROLE_LABELS[u.role]}</Td>
                 <Td>{u.active ? <Badge tone="green">فعال</Badge> : <Badge tone="red">موقوف</Badge>}</Td>
-                <Td className="text-xs">{u.schedule?.enabled ? `${u.schedule.start} – ${u.schedule.end}` : '—'}</Td>
+                <Td className="text-xs">{u.schedule?.enabled ? periodsText(u.schedule) : '—'}</Td>
                 <Td className="whitespace-nowrap text-left">
                   {u.role !== 'ai_agent' && <Button size="sm" variant="ghost" onClick={() => setSched(u)}>الدوام والبصمة</Button>}
                   <Button size="sm" variant="ghost" onClick={() => setForm(u)}>تعديل</Button>

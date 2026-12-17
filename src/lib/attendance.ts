@@ -3,8 +3,11 @@
  * التوقيت المحلي: اليمن (UTC+3 بلا توقيت صيفي). كل الأوقات المخزنة وقت الخادم.
  *
  * القواعد المعتمدة (مستخلصة من أنظمة الحضور الشائعة):
- * - التأخير: إذا تجاوز أول دخول بداية الدوام بأكثر من دقائق السماح، تُحسب دقائق التأخير كاملة من بداية الدوام.
- * - الخروج المبكر: إذا كان آخر خروج قبل نهاية الدوام بأكثر من سماح الخروج، تُحسب الدقائق كاملة حتى نهاية الدوام.
+ * - الدوام فترة أو فترتان (صباحية ومسائية). الاستراحة بينهما لا تُحسب عملا ولا غيابا.
+ * - كل بصمة دخول تُنسب للفترة الأقرب (قبل منتصف الاستراحة = الأولى، بعده = الثانية).
+ * - التأخير: لكل فترة، إذا تجاوز أول دخول فيها بدايتها بأكثر من دقائق السماح، تُحسب الدقائق كاملة من بدايتها.
+ * - الخروج المبكر: لكل فترة، إذا كان آخر خروج فيها قبل نهايتها بأكثر من سماح الخروج، تُحسب الدقائق كاملة حتى نهايتها.
+ * - فترة مضت بلا أي بصمة وفي اليوم فترة أخرى حضرها: «غياب فترة» (نصف يوم).
  * - ساعات العمل: مجموع فترات (دخول ← خروج) الفعلية. الدخول المكرر يُهمل، والخروج بلا دخول «بصمة ناقصة».
  * - يوم انتهى بدخول بلا خروج: «بصمة خروج ناقصة» ولا تُحسب ساعاته حتى تُصحح بطلب تعتمده الإدارة.
  * - الغياب: يوم دوام مضى بلا أي بصمة وليس عطلة أو إجازة.
@@ -66,7 +69,8 @@ export interface AttRequest {
   note?: string;
 }
 
-export const DEFAULT_SCHEDULE: WorkSchedule = { enabled: true, days: [0, 1, 2, 3, 4], start: '08:00', end: '14:00', graceMin: 10, earlyGraceMin: 0 };
+/** الافتراضي: السبت–الخميس، 8:30–1:00 ثم 4:30–8:00 */
+export const DEFAULT_SCHEDULE: WorkSchedule = { enabled: true, days: [6, 0, 1, 2, 3, 4], start: '08:30', end: '13:00', start2: '16:30', end2: '20:00', graceMin: 10, earlyGraceMin: 0 };
 
 /* ---------- الوقت ---------- */
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -108,8 +112,17 @@ export function daysOfMonth(month: string) {
   return Array.from({ length: n }, (_, i) => `${month}-${pad(i + 1)}`);
 }
 
+export interface Period {
+  start: number;
+  end: number;
+}
+export interface Shift extends Period {
+  /** فترات اليوم بالترتيب (واحدة أو اثنتان)؛ start/end = بداية الأولى ونهاية الأخيرة */
+  periods: Period[];
+}
+
 /** دوام يوم معين أو null إن لم يكن يوم عمل */
-export function shiftFor(s: WorkSchedule | undefined, day: string): { start: number; end: number } | null {
+export function shiftFor(s: WorkSchedule | undefined, day: string): Shift | null {
   if (!s?.enabled) return null;
   if (s.since && day < s.since) return null;
   const wd = weekday(day);
@@ -118,11 +131,26 @@ export function shiftFor(s: WorkSchedule | undefined, day: string): { start: num
   const start = toMin(o?.start || s.start);
   let end = toMin(o?.end || s.end);
   if (end <= start) end += 24 * 60;
-  return { start, end };
+  const periods: Period[] = [{ start, end }];
+  const s2 = o ? o.start2 : s.start2;
+  const e2 = o ? o.end2 : s.end2;
+  if (s2 && e2) {
+    let a = toMin(s2);
+    let b = toMin(e2);
+    if (a < end) a += 24 * 60;
+    if (b <= a) b += 24 * 60;
+    if (a >= end) periods.push({ start: a, end: b });
+  }
+  return { start, end: periods[periods.length - 1].end, periods };
+}
+
+/** نص الفترات للعرض: 08:30–13:00 و 16:30–20:00 */
+export function periodsText(s: Pick<WorkSchedule, 'start' | 'end' | 'start2' | 'end2'>) {
+  return s.start2 && s.end2 ? `${s.start}–${s.end} و ${s.start2}–${s.end2}` : `${s.start}–${s.end}`;
 }
 
 /* ---------- اليوم ---------- */
-export type DayStatus = 'off' | 'holiday' | 'leave' | 'future' | 'absent' | 'present' | 'ongoing' | 'incomplete';
+export type DayStatus = 'off' | 'holiday' | 'leave' | 'future' | 'absent' | 'present' | 'partial' | 'ongoing' | 'incomplete';
 export const STATUS_TEXT: Record<DayStatus, string> = {
   off: 'ليس يوم دوام',
   holiday: 'عطلة',
@@ -130,6 +158,7 @@ export const STATUS_TEXT: Record<DayStatus, string> = {
   future: 'لم يأتِ بعد',
   absent: 'غائب',
   present: 'حاضر',
+  partial: 'غياب فترة',
   ongoing: 'في الدوام الآن',
   incomplete: 'بصمة ناقصة',
 };
@@ -137,7 +166,7 @@ export const STATUS_TEXT: Record<DayStatus, string> = {
 export interface DayReport {
   day: string;
   status: DayStatus;
-  shift: { start: number; end: number } | null;
+  shift: Shift | null;
   mark?: DayMark;
   firstIn?: number;
   lastOut?: number;
@@ -150,6 +179,8 @@ export interface DayReport {
   /** عدد البصمات الناقصة (خروج بلا دخول، أو دخول بلا خروج في يوم انتهى) */
   missing: number;
   outsideCount: number;
+  /** فترات مضت بلا بصمة (في يوم حضر فيه فترة أخرى أو غاب كله) */
+  absentPeriods: number;
 }
 
 /**
@@ -193,10 +224,10 @@ export function dayReport(schedule: WorkSchedule | undefined, day: string, punch
   const firstIn = pairs[0]?.in;
   const closed = pairs.filter((p) => p.out !== undefined);
   const lastOut = closed.length ? closed[closed.length - 1].out : undefined;
-  const scheduledMin = shift ? shift.end - shift.start : 0;
+  const scheduledMin = shift ? shift.periods.reduce((t, p) => t + p.end - p.start, 0) : 0;
   const outsideCount = list.filter((p) => p.geo?.outside).length;
 
-  const base: DayReport = { day, status: 'off', shift, mark, firstIn, lastOut, pairs, workedMin, scheduledMin: 0, lateMin: 0, earlyMin: 0, overtimeMin: 0, missing, outsideCount };
+  const base: DayReport = { day, status: 'off', shift, mark, firstIn, lastOut, pairs, workedMin, scheduledMin: 0, lateMin: 0, earlyMin: 0, overtimeMin: 0, missing, outsideCount, absentPeriods: 0 };
 
   if (!shift) {
     // يوم ليس دواما: ما عُمل فيه إضافي كله
@@ -209,24 +240,42 @@ export function dayReport(schedule: WorkSchedule | undefined, day: string, punch
   }
   if (!pairs.length) {
     if (day > today || (day === today && nowLocal < shift.end)) return { ...base, status: 'future', scheduledMin };
-    return { ...base, status: missing ? 'incomplete' : 'absent', scheduledMin };
+    return { ...base, status: missing ? 'incomplete' : 'absent', scheduledMin, absentPeriods: shift.periods.length };
   }
   const grace = schedule?.graceMin || 0;
   const earlyGrace = schedule?.earlyGraceMin || 0;
-  const lateRaw = (firstIn as number) - shift.start;
-  const lateMin = lateRaw > grace ? Math.round(lateRaw) : 0;
+  // نسبة كل زوج (دخول/خروج) إلى فترة: الحد منتصف الاستراحة بين الفترتين
+  const ps = shift.periods;
+  const periodOf = (t: number) => {
+    for (let i = 0; i < ps.length - 1; i++) if (t < (ps[i].end + ps[i + 1].start) / 2) return i;
+    return ps.length - 1;
+  };
+  let lateMin = 0;
   let earlyMin = 0;
+  let absentPeriods = 0;
   const stillIn = !!open;
-  if (!stillIn && lastOut !== undefined) {
-    const e = shift.end - lastOut;
-    earlyMin = e > earlyGrace ? Math.round(e) : 0;
-  }
+  ps.forEach((per, i) => {
+    const mine = pairs.filter((pr) => periodOf(pr.in) === i);
+    if (!mine.length) {
+      // فترة انتهت بلا بصمة
+      if (nowLocal >= per.end) absentPeriods++;
+      return;
+    }
+    const lateRaw = mine[0].in - per.start;
+    if (lateRaw > grace) lateMin += Math.round(lateRaw);
+    const last = mine[mine.length - 1];
+    if (last.out !== undefined) {
+      const e = per.end - last.out;
+      if (e > earlyGrace) earlyMin += Math.round(e);
+    }
+  });
   const finished = !stillIn || isPast;
   const overtimeMin = finished ? Math.max(0, Math.round(workedMin - scheduledMin)) : 0;
   let status: DayStatus = 'present';
   if (stillIn && day === today) status = 'ongoing';
   else if (missing) status = 'incomplete';
-  return { ...base, status, scheduledMin, lateMin, earlyMin: status === 'incomplete' ? 0 : earlyMin, overtimeMin, workedMin: Math.round(workedMin) };
+  else if (absentPeriods) status = 'partial';
+  return { ...base, status, scheduledMin, lateMin, earlyMin: status === 'incomplete' ? 0 : earlyMin, overtimeMin, workedMin: Math.round(workedMin), absentPeriods };
 }
 
 /* ---------- الشهر ---------- */
@@ -245,12 +294,14 @@ export interface MonthSummary {
   leaveDays: number;
   holidays: number;
   outside: number;
+  /** فترات غاب عنها في أيام حضر فيها فترة أخرى (أنصاف أيام) */
+  partialDays: number;
   /** نسبة الالتزام: أيام الحضور ÷ أيام الدوام المستحقة حتى الآن */
   rate: number;
 }
 
 export function summarize(days: DayReport[]): MonthSummary {
-  const s: MonthSummary = { workdays: 0, presentDays: 0, absentDays: 0, lateDays: 0, lateMin: 0, earlyDays: 0, earlyMin: 0, workedMin: 0, scheduledMin: 0, overtimeMin: 0, missing: 0, leaveDays: 0, holidays: 0, outside: 0, rate: 0 };
+  const s: MonthSummary = { workdays: 0, presentDays: 0, absentDays: 0, lateDays: 0, lateMin: 0, earlyDays: 0, earlyMin: 0, workedMin: 0, scheduledMin: 0, overtimeMin: 0, missing: 0, leaveDays: 0, holidays: 0, outside: 0, partialDays: 0, rate: 0 };
   for (const d of days) {
     if (d.shift && d.status !== 'future') {
       if (d.status === 'holiday') s.holidays++;
@@ -262,6 +313,7 @@ export function summarize(days: DayReport[]): MonthSummary {
     }
     if (d.shift && !d.mark && d.pairs.length && d.status !== 'future') s.presentDays++;
     if (d.status === 'absent') s.absentDays++;
+    if (d.pairs.length && d.absentPeriods) s.partialDays++;
     if (d.lateMin) {
       s.lateDays++;
       s.lateMin += d.lateMin;
@@ -275,7 +327,8 @@ export function summarize(days: DayReport[]): MonthSummary {
     s.missing += d.missing;
     s.outside += d.outsideCount;
   }
-  s.rate = s.workdays ? Math.round((s.presentDays / s.workdays) * 100) : 0;
+  // غياب فترة = نصف يوم
+  s.rate = s.workdays ? Math.round(((s.presentDays - s.partialDays / 2) / s.workdays) * 100) : 0;
   return s;
 }
 

@@ -29,6 +29,9 @@ export interface Tariff {
   /** الدوام */
   open: string; // HH:MM
   close: string; // HH:MM
+  /** فترة مسائية احتياطية (اختيارية): تعمل الحاضنة فيها عند الحاجة */
+  open2?: string;
+  close2?: string;
   /** أيام العمل 0=الأحد .. 6=السبت */
   workdays: number[];
   /** عدد الطاولات والمقاعد في كل طاولة */
@@ -109,6 +112,8 @@ export const DEFAULT_TARIFF: Omit<Tariff, 'id' | 'effectiveFrom'> = {
   seatConfirmed: false,
   open: '08:30',
   close: '13:00',
+  open2: '16:30',
+  close2: '20:00',
   workdays: [0, 1, 2, 3, 4, 6],
   tables: 4,
   seatsPerTable: 4,
@@ -494,20 +499,51 @@ export function earnedSubscription(price: number, start: string, end: string, un
  * نهاية الوقت المحتسب: لا يتجاوز نهاية الدوام المعتمدة ليوم البداية (عند نسيان الخروج).
  * closeOverride: تمديد واضح من الإدارة لهذا اليوم.
  */
-export function cappedEnd(start: number, now: number, close: string, closeOverride?: string) {
+export function cappedEnd(start: number, now: number, close: string | Hours, closeOverride?: string) {
   const p = localParts(start);
-  const closeMs = localToMs(p.date, closeOverride || close);
+  // مع جدول فترات: السقف نهاية الفترة التي بدأت فيها الجلسة
+  const c = typeof close === 'string' ? closeOverride || close : periodAt(start, close, closeOverride).close;
+  const closeMs = localToMs(p.date, c);
   return { end: Math.min(now, Math.max(start, closeMs)), capped: now > closeMs };
 }
 
 /** هل يُسمح ببدء جلسة/حجز الآن؟ (يُمنع أقل من ساعة قبل الإغلاق إلا بتمديد) */
-export function canStartAt(ms: number, t: Pick<Tariff, 'open' | 'close' | 'workdays' | 'minMinutes'>, closeOverride?: string) {
+type Hours = Pick<Tariff, 'open' | 'close' | 'open2' | 'close2'>;
+
+/** فترات الدوام: الصباحية، والمسائية إن ضُبطت */
+export function tariffPeriods(t: Hours) {
+  const out = [{ open: t.open, close: t.close }];
+  if (t.open2 && t.close2 && t.open2 >= t.close && t.close2 > t.open2) out.push({ open: t.open2, close: t.close2 });
+  return out;
+}
+
+/** نص الدوام للعرض */
+export const hoursText = (t: Hours, closeOverride?: string) =>
+  tariffPeriods(t)
+    .map((p, i, a) => `${p.open} - ${i === a.length - 1 && closeOverride && closeOverride > p.close ? closeOverride : p.close}`)
+    .join(' و ');
+
+/**
+ * الفترة التي يقع فيها وقت (آخر فترة بدأت قبله) ونهايتها الفعلية.
+ * التمديد closeOverride يمدّ الفترة فقط ولا يقصّرها.
+ */
+export function periodAt(ms: number, t: Hours, closeOverride?: string) {
+  const m = localParts(ms).minutes;
+  const ps = tariffPeriods(t);
+  const p = [...ps].reverse().find((x) => hhmmToMin(x.open) <= m) || null;
+  if (!p) return { period: null, close: ps[0].close, next: ps[0].open };
+  const close = closeOverride && closeOverride > p.close ? closeOverride : p.close;
+  const idx = ps.indexOf(p);
+  return { period: p, close, next: ps[idx + 1]?.open || null };
+}
+
+export function canStartAt(ms: number, t: Pick<Tariff, 'open' | 'close' | 'open2' | 'close2' | 'workdays' | 'minMinutes'>, closeOverride?: string) {
   const p = localParts(ms);
   if (!t.workdays.includes(p.weekday)) return { ok: false, why: 'اليوم ليس من أيام العمل' };
-  const open = hhmmToMin(t.open);
-  const close = hhmmToMin(closeOverride || t.close);
-  if (p.minutes < open) return { ok: false, why: `الدوام يبدأ ${t.open}` };
-  if (p.minutes >= close) return { ok: false, why: 'انتهى الدوام' };
+  const at = periodAt(ms, t, closeOverride);
+  const close = hhmmToMin(at.close);
+  if (!at.period) return { ok: false, why: `الدوام يبدأ ${t.open}` };
+  if (p.minutes >= close) return { ok: false, why: at.next ? `انتهت الفترة. الفترة التالية تبدأ ${at.next}` : 'انتهى الدوام' };
   if (close - p.minutes < t.minMinutes) return { ok: false, why: `باقي على الإغلاق أقل من ${t.minMinutes} دقيقة. يلزم تمديد من الإدارة` };
   return { ok: true, why: '' };
 }

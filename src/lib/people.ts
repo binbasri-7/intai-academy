@@ -147,3 +147,30 @@ export const TRAIT_LABEL: Record<Trait, string> = {
   services: 'مستفيد من خدمات',
   company: 'جهة دافعة',
 };
+
+/**
+ * بحث سريع للاختيار (ليس كشف تكرار): كل كلمة مكتوبة موجودة في الاسم (بداية كلمة)،
+ * أو جزء من رقم الهاتف/الواتساب، أو رقم العميل. الأقرب أولا.
+ */
+export function searchPeople<T extends PersonLike>(q: string, list: T[], limit = 8): T[] {
+  const raw = latinDigits(q || '').trim();
+  if (!raw) return [];
+  const digits = raw.replace(/\D/g, '');
+  const onlyDigits = /^[\d\s+()-]+$/.test(raw);
+  const qt = nameKey(raw).split(' ').filter(Boolean);
+  const scored: { p: T; s: number }[] = [];
+  for (const p of list) {
+    let s = 0;
+    if (onlyDigits && digits) {
+      if (p.customerNo !== undefined && String(p.customerNo) === digits) s = 100;
+      else if (digits.length >= 3 && [p.phone, p.whatsapp].some((x) => latinDigits(x || '').replace(/\D/g, '').includes(digits))) s = 60;
+    } else if (qt.length) {
+      const words = nameKey(p.name).split(' ');
+      const strip = (t: string) => t.replace(/^ال/, '');
+      const all = qt.every((t) => words.some((w) => w.startsWith(t) || strip(w).startsWith(strip(t))));
+      if (all) s = 40 + (words[0]?.startsWith(qt[0]) ? 10 : 0) - words.length;
+    }
+    if (s > 0) scored.push({ p, s });
+  }
+  return scored.sort((a, b) => b.s - a.s || a.p.name.localeCompare(b.p.name, 'ar')).slice(0, limit).map((x) => x.p);
+}

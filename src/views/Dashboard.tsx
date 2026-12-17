@@ -13,7 +13,7 @@ import { periodTotals } from './finance/Finance';
 import TasksPanel from './Tasks';
 import Collections from './Collections';
 import { useAuditRange, AuditTable } from './AuditLog';
-import { STATUS_TEXT, dayReport, fmtMin, localDay, type DayMark, type Punch } from '../lib/attendance';
+import { STATUS_TEXT, dayReport, periodsText, fmtMin, localDay, type DayMark, type Punch } from '../lib/attendance';
 import { useUsers } from '../lib/hooks';
 import type { UserProfile } from '../lib/types';
 
@@ -29,7 +29,7 @@ function MyAttendanceCard({ me }: { me: UserProfile }) {
       <div>
         <div className="font-extrabold">بصمتي اليوم: {r.mark ? 'إجازة/عطلة' : r.shift ? (r.status === 'future' ? 'لم تبصم بعد' : STATUS_TEXT[r.status]) : 'ليس يوم دوام'}</div>
         <div className="text-sm text-muted">
-          {r.firstIn !== undefined ? `الدخول ${fmtMin(Math.floor(r.firstIn))}` : `الدوام ${me.schedule.start} – ${me.schedule.end}`}
+          {r.firstIn !== undefined ? `الدخول ${fmtMin(Math.floor(r.firstIn))}` : `الدوام ${periodsText(me.schedule)}`}
           {r.lateMin ? ` · تأخير ${r.lateMin} د` : ''}
           {r.workedMin ? ` · العمل ${fmtMin(r.workedMin)} س` : ''}
         </div>

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useAuth } from '../../lib/auth';
 import { useCollection } from '../../lib/store';
 import { confirmSeatPrice, saveTariff, savePlan, setDayClose } from '../../lib/incApi';
-import { DEFAULT_TARIFF, localParts, spacesOf, spaceSeatIds, type Plan, type Space, type Tariff } from '../../lib/incubator';
+import { DEFAULT_TARIFF, hoursText, localParts, spacesOf, spaceSeatIds, type Plan, type Space, type Tariff } from '../../lib/incubator';
 import { money, num } from '../../lib/format';
 import { Badge, Button, Card, Field, Input, Select, Table, Td, errorText, toast } from '../../ui';
 
@@ -61,8 +61,10 @@ export default function IncSettings({ tariffs, current }: { tariffs: Tariff[]; c
           <Field label="المقعد للساعة"><Input type="number" {...n('seat')} /></Field>
           <Field label="بجهاز الأكاديمية (شامل المقعد)"><Input type="number" {...n('device')} /></Field>
           <Field label="الحد الأدنى (دقيقة)"><Input type="number" {...n('minMinutes')} /></Field>
-          <Field label="بداية الدوام"><Input type="time" value={t.open} onChange={(e) => setT({ ...t, open: e.target.value })} /></Field>
-          <Field label="نهاية الدوام"><Input type="time" value={t.close} onChange={(e) => setT({ ...t, close: e.target.value })} /></Field>
+          <Field label="بداية الفترة الصباحية"><Input type="time" value={t.open} onChange={(e) => setT({ ...t, open: e.target.value })} /></Field>
+          <Field label="نهاية الفترة الصباحية"><Input type="time" value={t.close} onChange={(e) => setT({ ...t, close: e.target.value })} /></Field>
+          <Field label="بداية المسائية (اختياري)"><Input type="time" value={t.open2 || ''} onChange={(e) => setT({ ...t, open2: e.target.value })} /></Field>
+          <Field label="نهاية المسائية (اختياري)"><Input type="time" value={t.close2 || ''} onChange={(e) => setT({ ...t, close2: e.target.value })} /></Field>
           <Field label="الأجهزة (مفصولة بفاصلة)"><Input value={t.devices.join('، ')} onChange={(e) => setT({ ...t, devices: e.target.value.split(/[,،]/).map((x) => x.trim()).filter(Boolean) })} /></Field>
           <Field label="أيام العمل (0=الأحد..6=السبت)"><Input value={t.workdays.join(',')} onChange={(e) => setT({ ...t, workdays: e.target.value.split(',').map(Number).filter((x) => x >= 0 && x <= 6) })} /></Field>
           <Field label="عتبة المكافأة (دقيقة مدفوعة)"><Input type="number" {...n('rewardThreshold')} /></Field>
@@ -102,7 +104,7 @@ export default function IncSettings({ tariffs, current }: { tariffs: Tariff[]; c
                 <Td>{num(x.seat)}</Td>
                 <Td>{num(x.device)}</Td>
                 <Td className="text-xs">{spacesOf(x).map((y) => `${y.name} ${num(y.hallPrice)}`).join(' · ')}</Td>
-                <Td>{x.open}-{x.close}</Td>
+                <Td className="text-xs">{hoursText(x)}</Td>
                 <Td>{x.seatConfirmed ? <Badge tone="green">مؤكد</Badge> : <Badge tone="amber">غير مؤكد</Badge>}</Td>
                 <Td className="text-xs">{x.createdBy}</Td>
               </tr>

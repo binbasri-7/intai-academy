@@ -1,4 +1,4 @@
-import { findCandidates } from '../lib/people';
+import { searchPeople } from '../lib/people';
 import { useMemo, useState } from 'react';
 import { useAuth } from '../lib/auth';
 import { useCollection } from '../lib/store';
@@ -259,7 +259,7 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
   // الربط بالعميل باختيار صريح فقط (لا نسب بالاسم). البيع النقدي لمجهول يبقى بلا عميل.
   const [picked, setPicked] = useState<Customer | null>(null);
   const cands = useMemo(
-    () => (!picked && buyer.trim().length >= 2 ? findCandidates({ name: buyer, phone: buyer }, customers.data).slice(0, 5) : []),
+    () => (!picked && buyer.trim().length >= 2 ? searchPeople(buyer, customers.data, 5).map((person) => ({ person, reasons: [] as string[] })) : []),
     [buyer, customers.data, picked]
   );
   const matchedCustomer = picked;
@@ -346,7 +346,7 @@ function SellModal({ product, onClose }: { product: Product; onClose: () => void
             <div className="mt-1 space-y-1 text-xs">
               {cands.map((c) => (
                 <button key={c.person.id} type="button" className="block w-full rounded border border-line bg-white p-1.5 text-right hover:border-brand" onClick={() => { setPicked(c.person); setBuyer(c.person.name); }}>
-                  <b>{c.person.name}</b> <span className="ltr">{c.person.phone}</span> {c.person.customerNo ? `· رقم ${c.person.customerNo}` : ''} <span className="text-muted">({c.reasons.join('، ')})</span>
+                  <b>{c.person.name}</b> <span className="ltr">{c.person.phone}</span> {c.person.customerNo ? `· رقم ${c.person.customerNo}` : ''}
                 </button>
               ))}
             </div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findCandidates, intlPhone, nameKey, phoneKey } from '../../src/lib/people';
+import { findCandidates, intlPhone, nameKey, phoneKey, searchPeople } from '../../src/lib/people';
 import { classify, lockKey, sourceKey, trustedRef } from '../../src/lib/dedupe';
 import { ACC, cashAccountFor, knownMethodAccount } from '../../src/lib/finance';
 import type { Settings } from '../../src/lib/types';
@@ -104,4 +104,22 @@ describe('توجيه طرق الدفع (اختبار القبول 4)', () => {
     expect(cashAccountFor('بوفيه', s)).toBe(ACC.suspense);
     expect(knownMethodAccount('الكريمي')).toBeNull();
   });
+});
+
+describe('بحث اختيار العميل', () => {
+  const list = [
+    { id: '1', name: 'أحمد محمد علي', phone: '777123456', customerNo: 12 },
+    { id: '2', name: 'محمد أحمد', phone: '733000111', customerNo: 7 },
+    { id: '3', name: 'سارة عبدالله', phone: '' },
+  ];
+  it('جزء من الاسم يكفي (لا يشترط الاسم كاملا)', () => {
+    expect(searchPeople('احمد', list).map((x) => x.id)).toEqual(['1', '2']);
+    expect(searchPeople('أحمد عل', list).map((x) => x.id)).toEqual(['1']);
+    expect(searchPeople('سار', list).map((x) => x.id)).toEqual(['3']);
+  });
+  it('رقم العميل وجزء الجوال', () => {
+    expect(searchPeople('12', list)[0].id).toBe('1');
+    expect(searchPeople('٧٣٣٠', list).map((x) => x.id)).toEqual(['2']);
+  });
+  it('لا شيء', () => expect(searchPeople('خالد', list)).toEqual([]));
 });

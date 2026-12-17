@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useCollection } from '../../lib/store';
-import { findCandidates } from '../../lib/people';
+import { searchPeople } from '../../lib/people';
 import { resolveQr, type IncSession } from '../../lib/incApi';
 import { fmtMinutes, tariffAt, type Tariff } from '../../lib/incubator';
 import { money, num } from '../../lib/format';
@@ -8,6 +8,7 @@ import { exportPdf, type Report } from '../../lib/exporter';
 import type { Customer, Settings } from '../../lib/types';
 import { Button, Input, Modal, errorText, toast } from '../../ui';
 import { hallName, seatLabel } from '../../lib/incApi';
+import { CustomerForm } from '../Customers';
 
 export function useTariffs() {
   const q = useCollection<Tariff>('inc_tariffs');
@@ -15,15 +16,16 @@ export function useTariffs() {
   return { ...q, current };
 }
 
-/** اختيار عميل: بحث بالاسم/الجوال/رقم العميل، أو مسح بطاقة العضو */
+/**
+ * اختيار عميل: بحث بالاسم/الجوال/رقم العميل، أو مسح بطاقة العضو.
+ * إن لم يوجد يُضاف عميل جديد من المكان نفسه (مع كشف التكرار) ويُختار مباشرة.
+ */
 export function CustomerPicker({ value, onChange }: { value: Customer | null; onChange: (c: Customer | null) => void }) {
   const customers = useCollection<Customer>('customers');
   const [q, setQ] = useState('');
   const [scan, setScan] = useState(false);
-  const cands = useMemo(
-    () => (q.trim().length >= 1 ? findCandidates({ name: q, phone: q, customerNo: /^[\d٠-٩]+$/.test(q.trim()) ? q : undefined }, customers.data).slice(0, 6) : []),
-    [q, customers.data]
-  );
+  const [adding, setAdding] = useState(false);
+  const cands = useMemo(() => searchPeople(q, customers.data, 8), [q, customers.data]);
   if (value)
     return (
       <div className="flex items-center justify-between rounded-lg border border-brand bg-brand-soft p-2 text-sm">
@@ -37,15 +39,29 @@ export function CustomerPicker({ value, onChange }: { value: Customer | null; on
     <div>
       <div className="flex gap-2">
         <Input placeholder="اسم العميل أو جواله أو رقمه" value={q} onChange={(e) => setQ(e.target.value)} />
+        <Button variant="outline" onClick={() => setAdding(true)}>+ عميل جديد</Button>
         <Button variant="outline" onClick={() => setScan(true)}>مسح البطاقة</Button>
       </div>
       {cands.map((c) => (
-        <button key={c.person.id} type="button" onClick={() => onChange(c.person)} className="mt-1 block w-full rounded border border-line bg-white p-2 text-right text-sm hover:border-brand">
-          <b>{c.person.name}</b> {c.person.customerNo ? `· رقم ${c.person.customerNo}` : ''} <span className="ltr">{c.person.phone}</span>
-          <span className="text-xs text-muted"> ({c.reasons.join('، ')})</span>
+        <button key={c.id} type="button" onClick={() => onChange(c)} className="mt-1 block w-full rounded border border-line bg-white p-2 text-right text-sm hover:border-brand">
+          <b>{c.name}</b> {c.customerNo ? `· رقم ${c.customerNo}` : ''} <span className="ltr">{c.phone}</span>
         </button>
       ))}
-      {q.trim().length >= 2 && !cands.length && <div className="mt-1 text-xs text-muted">لا نتائج. أضف العميل من قسم «العملاء» أولا.</div>}
+      {customers.loading && q.trim() && <div className="mt-1 text-xs text-muted">جار تحميل العملاء…</div>}
+      {q.trim().length >= 2 && !cands.length && !customers.loading && (
+        <div className="mt-1 flex items-center gap-2 text-xs text-muted">
+          لا نتائج.
+          <button type="button" className="font-bold text-brand underline" onClick={() => setAdding(true)}>إضافة «{q.trim()}» عميلا جديدا</button>
+        </div>
+      )}
+      {adding && (
+        <CustomerForm
+          initial={/^[\d٠-٩+\s-]+$/.test(q.trim()) ? { phone: q.trim() } : { name: q.trim() }}
+          onClose={() => setAdding(false)}
+          onPick={(c) => onChange(c)}
+          onSaved={(_, c) => onChange(c)}
+        />
+      )}
       {scan && (
         <ScanModal
           onClose={() => setScan(false)}

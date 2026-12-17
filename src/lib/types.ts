@@ -27,8 +27,11 @@ export interface WorkSchedule {
   days: number[];
   start: string;
   end: string;
-  /** أوقات مختلفة ليوم بعينه */
-  perDay?: Record<string, { start: string; end: string }>;
+  /** الفترة الثانية (المسائية). فارغة = فترة واحدة */
+  start2?: string;
+  end2?: string;
+  /** أوقات مختلفة ليوم بعينه (start2/end2 فارغان في يوم = فترة واحدة فيه) */
+  perDay?: Record<string, { start: string; end: string; start2?: string; end2?: string }>;
   /** دقائق السماح قبل احتساب التأخير */
   graceMin: number;
   /** دقائق السماح قبل احتساب الخروج المبكر */
